@@ -28,14 +28,16 @@ from ..connection import StickController
 from ..constants import (
     DAY_IN_HOURS,
     DEFAULT_CONS_INTERVAL,
+    HW_MODELS,
     MAX_TIME_DRIFT,
     MINIMAL_POWER_UPDATE,
     NO_PRODUCTION_INTERVAL,
     PULSES_PER_KW_SECOND,
     SECOND_IN_NANOSECONDS,
 )
-from ..exceptions import FeatureError, MessageError, NodeError
+from ..exceptions import FeatureError, MessageError, NodeError, StickError
 from ..messages.requests import (
+    CircleActivateScheduleRequest,
     CircleClockGetRequest,
     CircleClockSetRequest,
     CircleEnergyLogsRequest,
@@ -54,7 +56,7 @@ from ..messages.responses import (
 )
 from .helpers import EnergyCalibration, raise_not_loaded
 from .helpers.counter import EnergyCounters
-from .helpers.firmware import CIRCLE_FIRMWARE_SUPPORT
+from .helpers.firmware import CIRCLE_FIRMWARE_SUPPORT, SupportedVersions
 from .helpers.pulses import PulseLogRecord, calc_log_address
 from .node import PlugwiseBaseNode
 
@@ -777,6 +779,48 @@ class PlugwiseCircle(PlugwiseBaseNode):
         )
 
     @raise_not_loaded
+    async def set_schedule_enabled(self, enabled: bool) -> bool:
+        """Enable or disable the existing internal schedule."""
+        if NodeFeature.SCHEDULE_CONTROL not in self._features:
+            return await super().set_schedule_enabled(enabled)
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be a boolean")
+
+        request = CircleActivateScheduleRequest(self._send, self._mac_in_bytes, enabled)
+        response = await request.send()
+        expected_ack = (
+            NodeResponseType.SCHEDULE_ENABLED
+            if enabled
+            else NodeResponseType.SCHEDULE_DISABLED
+        )
+        if response is None:
+            raise NodeError(f"No schedule acknowledgement received from {self.mac}")
+        if response.ack_id != expected_ack:
+            raise NodeError(
+                f"Unexpected schedule acknowledgement {response.ack_id!r} from "
+                f"{self.mac}, expected {expected_ack.value!r}"
+            )
+
+        # A schedule can change the relay independently of the command ACK.
+        # Request fresh node info instead of using the normal cached info path.
+        info_request = NodeInfoRequest(self._send, self._mac_in_bytes, retries=1)
+        try:
+            info = await info_request.send()
+        except MessageError, StickError:
+            _LOGGER.warning(
+                "Schedule confirmed but relay refresh failed for %s", self.mac
+            )
+        else:
+            if info is not None:
+                await self.node_info_update(info)
+            else:
+                _LOGGER.warning(
+                    "Schedule confirmed but relay refresh timed out for %s", self.mac
+                )
+
+        return enabled
+
+    @raise_not_loaded
     async def set_relay_lock(self, state: bool) -> bool:
         """Set the state of the relay-lock."""
         await self._relay_update_lock(state)
@@ -954,9 +998,23 @@ class PlugwiseCircle(PlugwiseBaseNode):
 
         self._loaded = True
 
-        self._setup_protocol(CIRCLE_FIRMWARE_SUPPORT, CIRCLE_FEATURES)
+        self._setup_circle_protocol(CIRCLE_FIRMWARE_SUPPORT, CIRCLE_FEATURES)
         await self._loaded_callback(NodeEvent.LOADED, self.mac)
         await self.initialize()
+
+    def _setup_circle_protocol(
+        self,
+        firmware: dict[datetime, SupportedVersions],
+        features: tuple[NodeFeature, ...],
+    ) -> None:
+        """Set up features for Circles and related hardware."""
+        # A Stealth+ shares the Circle+ node type. Require an identified Circle model.
+        hardware_model = HW_MODELS.get(self._node_info.version or "", "")
+        if self.node_type in (NodeType.CIRCLE, NodeType.CIRCLE_PLUS) and (
+            hardware_model == "Circle" or hardware_model.startswith("Circle ")
+        ):
+            features += (NodeFeature.SCHEDULE_CONTROL,)
+        self._setup_protocol(firmware, features)
 
     async def _load_from_cache(self) -> bool:
         """Load states from previous cached information. Returns True if successful."""

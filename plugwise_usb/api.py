@@ -53,6 +53,7 @@ class NodeFeature(StrEnum):
     RELAY = "relay"
     RELAY_INIT = "relay_init"
     RELAY_LOCK = "relay_lock"
+    SCHEDULE_CONTROL = "schedule_control"
     SWITCH = "switch"
     SENSE = "sense"
     SENSE_HYSTERESIS = "sense_hysteresis"
@@ -510,6 +511,21 @@ class PlugwiseNode(Protocol):
         Raises:
             FeatureError: When the relay feature is not present at device.
             NodeError: When the node is not yet loaded or setting the state failed.
+
+        """
+
+    async def set_schedule_enabled(self, enabled: bool) -> bool:
+        """Enable or disable the existing internal schedule.
+
+        Returns the requested value after the node acknowledges it. This action
+        does not expose the current schedule status. Enabling a schedule can
+        cause the device to switch its relay autonomously.
+
+        Raises:
+            TypeError: When enabled is not a boolean.
+            FeatureError: When the node does not support schedule control.
+            NodeError: When the node is not loaded or acknowledgement fails.
+            StickError: When the stick cannot complete the request.
 
         """
 
