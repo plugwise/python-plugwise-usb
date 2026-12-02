@@ -146,6 +146,10 @@ if __name__ == "__main__":
 
 ## Home Assistant retest
 
+The integrated run on both device types is recorded in the
+[physical validation report](internal-schedule-control.md#physical-validation).
+Use this procedure to repeat the test if needed.
+
 Use the existing test copy of the HA integration and a non-critical Circle
 with a known schedule. Confirm that you still have the original HACS
 component backup for rollback. Pause HACS updates for this integration

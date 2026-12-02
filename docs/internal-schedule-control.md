@@ -1,5 +1,12 @@
 # Internal schedule control
 
+A schedule previously saved with Plugwise Source caused unwanted autonomous
+relay switching. The Home Assistant relay control and relay lock offered no
+way to disable the internal schedule. On 1 December 2026, the SevenW reference
+implementation confirmed the disable protocol on all 19 reachable devices
+(18 Circles and one Circle+). Seven disconnected devices were left untouched.
+Those ACKs do not establish which devices previously had an active schedule.
+
 On a loaded Circle or Circle+ that advertises `NodeFeature.SCHEDULE_CONTROL`,
 call `await node.set_schedule_enabled(True)` to enable the existing schedule or
 `await node.set_schedule_enabled(False)` to disable it. The return value is the
@@ -33,11 +40,18 @@ schedules is unverified.
 
 ## Ordering concurrent actions
 
-On 2 December 2026, the Home Assistant test on Core 2026.11.3 sent
-disable, enable and disable to the same Circle. The first disable returned
-`00E5`. The enable received no node reply within 15 seconds. The second
-disable returned `00E5` before the enable retry received `00E4`. A separate
-final disable subsequently returned `00E5`.
+On 2 December 2026, the original Home Assistant test on Core 2026.11.3
+produced this order on one Circle:
+
+| Send time (CET) | Action       | Result                        |
+| --------------- | ------------ | ----------------------------- |
+| 14:47:39.349    | Disable      | ACK `00E5`                    |
+| 14:47:44.465    | Enable       | No node ACK within 15 seconds |
+| 14:47:49.831    | Disable      | ACK `00E5`                    |
+| 14:47:59.468    | Enable retry | ACK `00E4`                    |
+
+The later disable had already been confirmed when the earlier enable retry
+succeeded. A separate final disable subsequently returned `00E5`.
 
 The USB send queue serializes each write through stick acceptance. While
 one caller waits for a node reply, other requests can be sent. A timeout
@@ -65,7 +79,6 @@ stick. The library sends the next action after processing any accepted
 ACK for the preceding action. A late reply to an expired attempt may still
 arrive. An unacknowledged attempt may have reached the device, and a
 confirmed command still does not provide independent schedule readback.
-The corrected implementation awaits a physical retest.
 See the [Home Assistant retest procedure](internal-schedule-hardware-test.md#home-assistant-retest).
 
 ## Schedule status research
@@ -105,53 +118,75 @@ unidentified payload bytes. The device clock was incorrect in the first
 run and correct in the second. Both runs gave the same result for status
 readback.
 
-## Physical validation of the Python API
+## Physical validation
 
-The [hardware test procedure](internal-schedule-hardware-test.md) passed on
-the same Circle on 2 December 2026 with Python 3.14.10 in an isolated
-environment. The tested implementation was commit
-`ce74037ce1b4651435814826f3584968343c0c2c`.
+The standalone Python 3.14.10 test on one Circle at commit `ce74037` confirmed
+disable, enable and disable with a fresh relay observation after every
+command. The library then reinitialized and read the relay again.
 
-| Step                          | Result     | Relay | Observation time (UTC) |
-| ----------------------------- | ---------- | ----- | ---------------------- |
-| Initial discovery and read    | OK         | ON    | 13:10:02.175052        |
-| Initial read in exercise mode | OK         | ON    | 13:11:02.872271        |
-| Disable                       | ACK `00E5` | ON    | 13:11:03.256687        |
-| Enable                        | ACK `00E4` | ON    | 13:11:03.391642        |
-| Read after 31 seconds         | OK         | ON    | 13:11:34.445279        |
-| Final disable                 | ACK `00E5` | ON    | 13:11:34.605738        |
-| Library restart and read      | OK         | ON    | 13:12:57.874201        |
+The 2 December 2026 integrated retest used Home Assistant OS (amd64),
+Core 2026.11.3, HA integration 0.59.4 at
+`fe5e6fbf2f94be5758a26a82fec0dbe135aff700` and the corrected library at
+`07e3cf3d8c38a798e6d71eac3e5c8b5053aaa020`. The library fix was in the
+dependency only. All commands below were confirmed on the first attempt.
 
-The run confirmed communication with the physical USB stick, hardware and
-firmware identification, `NodeFeature.SCHEDULE_CONTROL`, validation of both
-command ACKs and a fresh relay observation after every schedule action. The
-library successfully reinitialized and read the relay again. Warnings about
-unreachable nodes during discovery did not interrupt the test. The
-`Connection lost` message appeared when the connection closed.
+| Circle action | Sequence | Node ACK | ACK latency |
+| ------------- | -------- | -------- | ----------: |
+| Enable        | `51F9`   | `00E4`   |       70 ms |
+| Disable       | `51FC`   | `00E5`   |       58 ms |
+| Enable        | `5200`   | `00E4`   |       67 ms |
+| Disable       | `5204`   | `00E5`   |    1,622 ms |
+| Enable        | `520B`   | `00E4`   |       74 ms |
+| Disable       | `520F`   | `00E5`   |       43 ms |
+
+The Circle returned six fresh node information replies, all reporting relay
+ON. After the slow fourth ACK, the next schedule write followed the node
+information reply by 3 ms. A duplicate ACK for `5204` did not disturb the
+observed order.
+
+The Circle+ confirmed five enable and seven disable actions with ACKs in
+34–94 ms. Eleven fresh node information replies were captured, all
+reporting relay ON. The final relay read started before logging ended.
+Its reply was not captured. One duplicate ACK did not disturb the observed
+order.
+
+Both devices ended with a confirmed disable. Combined results were
+8/8 enable ACKs, 10/10 disable ACKs and 17/18 relay readbacks captured.
+
+### Home Assistant restart
+
+The available startup trace showed 24 discovered nodes loaded and
+`nodes_not_loaded=()`. It contained no schedule requests, schedule ACKs
+or recurring `SCHEDULE_CONTROL` status-polling messages. Capture began
+after startup had already started. Regular traffic afterward contained
+actual replies from all 19 known-active devices (18 Circles and one Circle+).
+The loaded-node count includes discovery or cache state. Code inspection
+and the integration lifecycle tests also confirm that the buttons do not
+send schedule commands during setup or ordinary polling.
 
 ### Validation limits
 
-- The new API has been physically tested on one Circle. On 1 December
-  2026, the SevenW reference implementation received `00E5` from 18 Circles
-  and one Circle+. Relay observations before and after the operation matched
-  for all 19 devices. Physical testing of the new API on Circle+ is pending.
-- No autonomous relay transition at a known scheduled time was observed.
-- The library restart verified reinitialization and a fresh relay reading
-  only. Schedule status across a restart or power interruption of the Circle
-  itself remains unverified.
-- Other firmware versions or undocumented commands may support reliable
-  readback. The payload comparison applies to the tested firmware and the
-  two responses examined.
+- There were no schedule timeouts or retries in the corrected hardware
+  retest. The simulated serial regression test covers the original retry race.
+- Wire order was correct. The trace did not include separate timestamps for
+  all HA service calls, so it cannot independently establish whether actions
+  overlapped.
+- ACKs confirm actions. Relay samples describe the relay at the time of the
+  read and cannot rule out brief changes between reads. No autonomous
+  transition at a known scheduled time was observed.
+- Persistence of schedule state across a device power cycle was not
+  independently established.
+- The status-readback findings apply to the reviewed messages and tested
+  hardware and firmware. Other commands or firmware may provide readback.
 
-## Home Assistant follow-up
+## Home Assistant integration
 
-Variant B defines two `ButtonEntity` actions for `plugwise_usb-beta`.
-**Enable internal schedule** and **Disable internal schedule** both use
-`EntityCategory.CONFIG` and are gated by `NodeFeature.SCHEDULE_CONTROL`.
-The buttons expose actions without an optimistic switch, synthetic state
-or status cache. A future HA action can request a coordinator update to
-show any newly observed relay position. The HA implementation is a
-separate change.
+The HA integration implements **Enable internal schedule** and
+**Disable internal schedule** as configuration buttons gated by
+`NodeFeature.SCHEDULE_CONTROL`. It publishes a fresh relay observation when
+the library obtains one, without sending a second USB query. The companion
+integration uses a separate upstream PR after this API is available on PyPI.
+See the [hardware test and HA dependency update](internal-schedule-hardware-test.md#home-assistant-retest).
 
 ## References
 
