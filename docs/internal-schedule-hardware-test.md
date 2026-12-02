@@ -39,10 +39,11 @@ equipment out of this first test.
    ```
 
 5. Restart the sample without `--exercise`. Check that it reads the relay
-   again with a new timestamp and issues no schedule action. There is no
-   schedule status getter to compare across runs. To check that the final
-   disable persists across a library restart, observe the test load through
-   the next known scheduled transition.
+   again with a new timestamp and issues no schedule action. This checks
+   library reinitialization and relay readback. To assess schedule behavior
+   separately, observe the test load through a known scheduled transition.
+   Schedule persistence across a restart or power interruption of the
+   Circle requires a separate device test.
 6. Close the sample before re-enabling the Home Assistant integration.
    Record the firmware, ACK outcomes and relay observations. Redact MAC
    addresses, serial paths, device names and other local identifiers before
