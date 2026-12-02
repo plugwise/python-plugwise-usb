@@ -521,6 +521,10 @@ class PlugwiseNode(Protocol):
         does not expose the current schedule status. Enabling a schedule can
         cause the device to switch its relay autonomously.
 
+        Calls to the same node run in order. Cancellation while waiting drops
+        the queued call. Once a transaction starts, it finishes, including
+        any retries and relay refresh, before cancellation is propagated.
+
         Raises:
             TypeError: When enabled is not a boolean.
             FeatureError: When the node does not support schedule control.

@@ -31,6 +31,43 @@ original timestamp. Later node information reads can detect subsequent changes.
 The existing relay lock blocks software relay commands. Its effect on autonomous
 schedules is unverified.
 
+## Ordering concurrent actions
+
+On 2 December 2026, the Home Assistant test on Core 2026.11.3 sent
+disable, enable and disable to the same Circle. The first disable returned
+`00E5`. The enable received no node reply within 15 seconds. The second
+disable returned `00E5` before the enable retry received `00E4`. A separate
+final disable subsequently returned `00E5`.
+
+The USB send queue serializes each write through stick acceptance. While
+one caller waits for a node reply, other requests can be sent. A timeout
+allows that caller to enqueue another attempt, so the queue on its own
+cannot preserve the order of whole schedule actions.
+
+Each node now holds a lock until its schedule transaction finishes. The
+lock covers all attempts, ACK validation and the best-effort relay refresh.
+If a caller cancels while waiting for the lock, its action is dropped.
+After acquisition, the transaction finishes before cancellation is
+propagated. That lets the queue complete its writes and remove reply
+subscriptions normally, even if cancellation is requested more than once.
+The cancelled caller can wait through the remaining request timeouts and
+relay refresh. Other nodes and regular polling still use the USB queue
+independently. A poll containing only the action capability returns cached
+availability without asking the device for a schedule state.
+
+The simulated serial regression test
+`test_schedule_retry_precedes_later_disable` reproduced the field order
+against the original implementation. The corrected order is first
+disable, enable attempt, enable retry and second disable. Additional cases
+cover final timeout, cancellation before and after a transaction starts,
+a relay refresh in progress, independent nodes and polling on the same
+stick. The library sends the next action after processing any accepted
+ACK for the preceding action. A late reply to an expired attempt may still
+arrive. An unacknowledged attempt may have reached the device, and a
+confirmed command still does not provide independent schedule readback.
+The corrected implementation awaits a physical retest.
+See the [Home Assistant retest procedure](internal-schedule-hardware-test.md#home-assistant-retest).
+
 ## Schedule status research
 
 Source review and physical tests did not establish a reliable read-only way to

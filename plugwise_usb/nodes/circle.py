@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from asyncio import CancelledError, Task, create_task, gather, sleep
+from asyncio import CancelledError, Lock, Task, create_task, gather, shield, sleep
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import wraps
@@ -153,6 +154,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
 
         # Clock
         self._clock_synchronize_task: Task[None] | None = None
+        self._schedule_lock = Lock()
         # Relay
         self._relay_lock: RelayLock = RelayLock()
         self._relay_state: RelayState = RelayState()
@@ -786,6 +788,21 @@ class PlugwiseCircle(PlugwiseBaseNode):
         if not isinstance(enabled, bool):
             raise TypeError("enabled must be a boolean")
 
+        async with self._schedule_lock:
+            # The USB queue owns writes and subscriptions even if its caller is cancelled.
+            transaction = create_task(self._set_schedule_enabled(enabled))
+            try:
+                return await shield(transaction)
+            except CancelledError:
+                # Drain the transaction before another caller can use this node's slot.
+                completion = gather(transaction, return_exceptions=True)
+                while not completion.done():
+                    with suppress(CancelledError):
+                        await shield(completion)
+                raise
+
+    async def _set_schedule_enabled(self, enabled: bool) -> bool:
+        """Run the schedule request, retries and relay refresh as one transaction."""
         request = CircleActivateScheduleRequest(self._send, self._mac_in_bytes, enabled)
         response = await request.send()
         expected_ack = (
@@ -1338,8 +1355,19 @@ class PlugwiseCircle(PlugwiseBaseNode):
         return 0.0
 
     @raise_not_loaded
-    async def get_state(self, features: tuple[NodeFeature]) -> dict[NodeFeature, Any]:  # noqa: PLR0912
+    async def get_state(  # noqa: PLR0912
+        self, features: tuple[NodeFeature, ...]
+    ) -> dict[NodeFeature, Any]:
         """Update latest state for given feature."""
+        if NodeFeature.SCHEDULE_CONTROL in features:
+            features = tuple(
+                feature
+                for feature in features
+                if feature != NodeFeature.SCHEDULE_CONTROL
+            )
+            if not features:
+                return {NodeFeature.AVAILABLE: self.available_state}
+
         states: dict[NodeFeature, Any] = {}
         if not self._available and not await self.is_online():
             _LOGGER.debug(
@@ -1398,8 +1426,8 @@ class PlugwiseCircle(PlugwiseBaseNode):
         return states
 
     async def _check_for_energy_and_power_features(
-        self, features: tuple[NodeFeature], states: dict[NodeFeature, Any]
-    ) -> tuple[tuple[NodeFeature], dict[NodeFeature, Any]]:
+        self, features: tuple[NodeFeature, ...], states: dict[NodeFeature, Any]
+    ) -> tuple[tuple[NodeFeature, ...], dict[NodeFeature, Any]]:
         """Check for presence of both NodeFeature.ENERGY and NodeFeature.POWER.
 
         If both are present, execute the related functions in a specific order

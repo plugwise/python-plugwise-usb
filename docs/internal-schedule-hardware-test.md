@@ -143,3 +143,87 @@ if __name__ == "__main__":
         )
     )
 ```
+
+## Home Assistant retest
+
+Use the existing test copy of the HA integration and a non-critical Circle
+with a known schedule. Confirm that you still have the original HACS
+component backup for rollback. Pause HACS updates for this integration
+and keep the same config entry and registries.
+
+### Update the temporary dependency
+
+On HA OS, run the following in a terminal with `jq` and access to `/config`.
+Set `schedule_fix_commit` to the full 40-character corrected library
+commit shown in the [library PR](https://github.com/blb4github/python-plugwise-usb/pull/1).
+The direct archive reference selects that source even if the package version
+matches the previous test build. The backup remains outside the component
+directory.
+
+```sh
+schedule_fix_commit='REPLACE_WITH_REVIEWED_COMMIT'
+schedule_manifest=/config/custom_components/plugwise_usb/manifest.json
+schedule_manifest_backup=$(mktemp /config/plugwise-usb-test-manifest.XXXXXX)
+schedule_manifest_stage=$(mktemp)
+schedule_requirement="plugwise-usb @ https://github.com/blb4github/python-plugwise-usb/archive/${schedule_fix_commit}.zip"
+
+printf '%s\n' "$schedule_fix_commit" | grep -Eq '^[0-9a-f]{40}$' &&
+cp "$schedule_manifest" "$schedule_manifest_backup" &&
+jq -e --arg requirement "$schedule_requirement" '
+  if ([.requirements[] | select(startswith("plugwise-usb @ "))] | length) == 1
+  then .requirements |= map(if startswith("plugwise-usb @ ") then $requirement else . end)
+  else error("Expected one temporary plugwise-usb requirement")
+  end
+' "$schedule_manifest_backup" > "$schedule_manifest_stage" &&
+cp "$schedule_manifest_stage" "$schedule_manifest" &&
+printf 'Previous test manifest: %s\n' "$schedule_manifest_backup" &&
+ha core restart
+```
+
+Check the HA log for installation of the pinned archive and normal setup.
+If setup fails, restore the saved test manifest and restart Core. To
+restore the original HACS component and public PyPI wheel, follow the
+[HA integration rollback procedure](https://github.com/blb4github/plugwise_usb-beta/blob/fe5e6fbf2f94be5758a26a82fec0dbe135aff700/docs/internal-schedule-control.md#roll-back-to-hacs).
+
+### Verify overlapping actions
+
+1. Enable debug logging for `plugwise_usb`. On the chosen Circle, confirm that
+   **Disable internal schedule** under **Configuration** returns `00E5`.
+   Note the actual relay reading.
+2. Start an enable followed promptly by a disable. To submit overlapping
+   actions from HA, create a temporary script using the YAML below and
+   substitute the two entity IDs of the same Circle. A short delay orders
+   submission without waiting for the enable service call to complete.
+
+   ```yaml
+   sequence:
+     - parallel:
+         - action: button.press
+           target:
+             entity_id: button.replace_with_enable_entity
+         - sequence:
+             - delay:
+                 milliseconds: 10
+             - action: button.press
+               target:
+                 entity_id: button.replace_with_disable_entity
+   mode: single
+   ```
+
+3. In the debug log, track writes of `CircleActivateScheduleRequest`
+   (`0040`) and the matching node acknowledgements by sequence ID. Enable
+   uses parameters `0101` and ACK `00E4`. Disable uses `0001` and ACK `00E5`.
+   If enable retries, all enable writes and its final outcome must precede
+   the later disable write. The enable's relay read, when its ACK arrives,
+   also precedes that disable. Normal polls may appear anywhere between
+   those messages. If the first transaction was already complete when
+   disable was submitted, repeat with a shorter delay to exercise overlap.
+4. If no retry occurs on hardware, record the confirmed order and the
+   absence of a retry. The automated test covers the missing-ACK case.
+   If a timeout does occur, record the retry order and verify that the
+   later disable still completes. Compare the HA relay switch with the
+   observed load. ACKs confirm actions, and the relay reading describes
+   the relay. Neither is an independent schedule status read.
+5. Finish with a confirmed disable (`00E5`). Disable debug logging and
+   remove the temporary script. Redact local identifiers before sharing
+   any logs.
