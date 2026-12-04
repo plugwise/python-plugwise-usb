@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 from plugwise_usb.api import NodeFeature, NodeType, PlugwiseNode
@@ -42,12 +43,17 @@ async def schedule_node(
     node_type: NodeType,
     info_frame: bytes,
     hardware_override: bytes | None = None,
+    *,
+    firmware_override: datetime | None = None,
 ) -> AsyncIterator[tuple[PlugwiseNode, dict[bytes, tuple[str, bytes, bytes | None]]]]:
     """Load a single node through the real request queue and response parser."""
     description, ack, info = RESPONSE_MESSAGES[info_frame]
     assert info is not None
     if hardware_override is not None:
         info = info[:40] + hardware_override + info[52:]
+    if firmware_override is not None:
+        firmware = f"{int(firmware_override.timestamp()):08X}".encode()
+        info = info[:52] + firmware + info[60:]
     mac = info[4:20]
     responses = {info_frame: (description, ack, info)}
     serial = MockSerial(responses)
@@ -71,19 +77,29 @@ async def schedule_node(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("node_type", "info_frame"),
-    [(NodeType.CIRCLE, CIRCLE_INFO), (NodeType.CIRCLE_PLUS, CIRCLE_PLUS_INFO)],
+    "node_fixture",
+    [
+        (NodeType.CIRCLE, CIRCLE_INFO, None),
+        (NodeType.STEALTH, STEALTH_INFO, None),
+        (NodeType.CIRCLE_PLUS, CIRCLE_PLUS_INFO, None),
+        (NodeType.CIRCLE_PLUS, CIRCLE_PLUS_INFO, b"000009018800"),
+        (NodeType.CIRCLE_PLUS, CIRCLE_PLUS_INFO, b"000012004900"),
+    ],
+    ids=["circle", "stealth", "circle-plus", "stealth-plus", "stealth-m-plus"],
 )
 @pytest.mark.parametrize(("enabled", "ack"), [(True, b"00E4"), (False, b"00E5")])
 async def test_confirmed_schedule_changes(
     monkeypatch: pytest.MonkeyPatch,
-    node_type: NodeType,
-    info_frame: bytes,
+    node_fixture: tuple[NodeType, bytes, bytes | None],
     enabled: bool,
     ack: bytes,
 ) -> None:
     """Use the reply matching the requested action and refresh the relay by reading it."""
-    async with schedule_node(monkeypatch, node_type, info_frame) as (node, responses):
+    node_type, info_frame, hardware = node_fixture
+    async with schedule_node(monkeypatch, node_type, info_frame, hardware) as (
+        node,
+        responses,
+    ):
         assert NodeFeature.SCHEDULE_CONTROL in node.features
         assert node.relay_state.state is True
         mac = node.mac.encode()
@@ -114,9 +130,10 @@ async def test_confirmed_schedule_changes(
         assert node.relay_state.state is False
         relay_updated.assert_awaited_once_with(NodeFeature.RELAY, node.relay_state)
         assert not node.relay_lock.state
-        assert NodeFeature.SCHEDULE_CONTROL not in await node.get_state(
-            (NodeFeature.SCHEDULE_CONTROL,)
-        )
+        with patch.object(DummyTransport, "write", autospec=True) as write:
+            state = await node.get_state((NodeFeature.SCHEDULE_CONTROL,))
+        assert NodeFeature.SCHEDULE_CONTROL not in state
+        write.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -201,23 +218,20 @@ async def test_schedule_ack_with_wrong_sequence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("node_type", "info_frame", "hardware"),
+    "firmware",
     [
-        (NodeType.STEALTH, STEALTH_INFO, None),
-        (NodeType.CIRCLE_PLUS, CIRCLE_PLUS_INFO, b"000009018800"),
-        (NodeType.CIRCLE_PLUS, CIRCLE_PLUS_INFO, b"000012004900"),
-        (NodeType.CIRCLE_PLUS, CIRCLE_PLUS_INFO, b"FFFFFFFFFFFF"),
+        datetime(2008, 8, 26, 15, 46, tzinfo=UTC),
+        datetime(2008, 8, 26, 15, 47, tzinfo=UTC),
     ],
-    ids=["stealth", "stealth-plus", "stealth-m-plus", "unknown-coordinator"],
+    ids=["protocol-1-only", "unknown-firmware"],
 )
-async def test_schedule_capability_excludes_other_models(
-    monkeypatch: pytest.MonkeyPatch,
-    node_type: NodeType,
-    info_frame: bytes,
-    hardware: bytes | None,
+async def test_schedule_capability_requires_supported_firmware(
+    monkeypatch: pytest.MonkeyPatch, firmware: datetime
 ) -> None:
-    """Do not advertise or send the command to unverified hardware."""
-    async with schedule_node(monkeypatch, node_type, info_frame, hardware) as (node, _):
+    """Apply the standard firmware capability gate."""
+    async with schedule_node(
+        monkeypatch, NodeType.CIRCLE, CIRCLE_INFO, firmware_override=firmware
+    ) as (node, _):
         assert NodeFeature.SCHEDULE_CONTROL not in node.features
         with (
             patch.object(DummyTransport, "write", autospec=True) as write,

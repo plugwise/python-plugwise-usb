@@ -23,6 +23,7 @@ FEATURES_CIRCLE_PLUS = (
     NodeFeature.RELAY,
     NodeFeature.RELAY_INIT,
     NodeFeature.RELAY_LOCK,
+    NodeFeature.SCHEDULE_CONTROL,
     NodeFeature.ENERGY,
     NodeFeature.POWER,
     NodeFeature.CIRCLE,
@@ -58,7 +59,7 @@ class PlugwiseCirclePlus(PlugwiseCircle):
 
         self._loaded = True
 
-        self._setup_circle_protocol(CIRCLE_PLUS_FIRMWARE_SUPPORT, FEATURES_CIRCLE_PLUS)
+        self._setup_protocol(CIRCLE_PLUS_FIRMWARE_SUPPORT, FEATURES_CIRCLE_PLUS)
         if not await self.initialize():
             return False
 

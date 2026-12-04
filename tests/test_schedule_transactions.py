@@ -2,7 +2,6 @@
 
 from asyncio import CancelledError, Event, Queue, create_task, sleep, wait_for
 from collections.abc import AsyncIterator
-import logging
 from unittest.mock import AsyncMock
 
 from plugwise_usb.api import NodeFeature, NodeType, PlugwiseNode
@@ -259,18 +258,3 @@ async def test_other_node_can_send_while_first_is_pending(wire: ScheduleWire) ->
     assert not enable.done()
     wire.ack(attempt, b"00E4")
     assert await enable is True
-
-
-@pytest.mark.asyncio
-async def test_schedule_only_state_does_not_poll_offline_node(
-    wire: ScheduleWire, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Report cached availability without pinging or logging a missing state."""
-    node = await wire.add_node(CIRCLE, NodeType.CIRCLE)
-    await node.disconnect()
-    caplog.set_level(logging.DEBUG)
-    states = await node.get_state((NodeFeature.SCHEDULE_CONTROL,))
-    assert set(states) == {NodeFeature.AVAILABLE}
-    assert not states[NodeFeature.AVAILABLE].state
-    assert "Sending NodePingRequest" not in caplog.text
-    assert "does not return any data" not in caplog.text

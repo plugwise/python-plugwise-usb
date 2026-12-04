@@ -29,7 +29,6 @@ from ..connection import StickController
 from ..constants import (
     DAY_IN_HOURS,
     DEFAULT_CONS_INTERVAL,
-    HW_MODELS,
     MAX_TIME_DRIFT,
     MINIMAL_POWER_UPDATE,
     NO_PRODUCTION_INTERVAL,
@@ -57,7 +56,7 @@ from ..messages.responses import (
 )
 from .helpers import EnergyCalibration, raise_not_loaded
 from .helpers.counter import EnergyCounters
-from .helpers.firmware import CIRCLE_FIRMWARE_SUPPORT, SupportedVersions
+from .helpers.firmware import CIRCLE_FIRMWARE_SUPPORT
 from .helpers.pulses import PulseLogRecord, calc_log_address
 from .node import PlugwiseBaseNode
 
@@ -75,6 +74,7 @@ CIRCLE_FEATURES: Final = (
     NodeFeature.RELAY,
     NodeFeature.RELAY_INIT,
     NodeFeature.RELAY_LOCK,
+    NodeFeature.SCHEDULE_CONTROL,
     NodeFeature.ENERGY,
     NodeFeature.POWER,
 )
@@ -1015,23 +1015,9 @@ class PlugwiseCircle(PlugwiseBaseNode):
 
         self._loaded = True
 
-        self._setup_circle_protocol(CIRCLE_FIRMWARE_SUPPORT, CIRCLE_FEATURES)
+        self._setup_protocol(CIRCLE_FIRMWARE_SUPPORT, CIRCLE_FEATURES)
         await self._loaded_callback(NodeEvent.LOADED, self.mac)
         await self.initialize()
-
-    def _setup_circle_protocol(
-        self,
-        firmware: dict[datetime, SupportedVersions],
-        features: tuple[NodeFeature, ...],
-    ) -> None:
-        """Set up features for Circles and related hardware."""
-        # A Stealth+ shares the Circle+ node type. Require an identified Circle model.
-        hardware_model = HW_MODELS.get(self._node_info.version or "", "")
-        if self.node_type in (NodeType.CIRCLE, NodeType.CIRCLE_PLUS) and (
-            hardware_model == "Circle" or hardware_model.startswith("Circle ")
-        ):
-            features += (NodeFeature.SCHEDULE_CONTROL,)
-        self._setup_protocol(firmware, features)
 
     async def _load_from_cache(self) -> bool:
         """Load states from previous cached information. Returns True if successful."""
@@ -1359,15 +1345,6 @@ class PlugwiseCircle(PlugwiseBaseNode):
         self, features: tuple[NodeFeature, ...]
     ) -> dict[NodeFeature, Any]:
         """Update latest state for given feature."""
-        if NodeFeature.SCHEDULE_CONTROL in features:
-            features = tuple(
-                feature
-                for feature in features
-                if feature != NodeFeature.SCHEDULE_CONTROL
-            )
-            if not features:
-                return {NodeFeature.AVAILABLE: self.available_state}
-
         states: dict[NodeFeature, Any] = {}
         if not self._available and not await self.is_online():
             _LOGGER.debug(

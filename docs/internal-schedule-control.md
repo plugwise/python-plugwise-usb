@@ -7,17 +7,16 @@ implementation confirmed the disable protocol on all 19 reachable devices
 (18 Circles and one Circle+). Seven disconnected devices were left untouched.
 Those ACKs do not establish which devices previously had an active schedule.
 
-On a loaded Circle or Circle+ that advertises `NodeFeature.SCHEDULE_CONTROL`,
+On a loaded node that advertises `NodeFeature.SCHEDULE_CONTROL`,
 call `await node.set_schedule_enabled(True)` to enable the existing schedule or
 `await node.set_schedule_enabled(False)` to disable it. The return value is the
 requested boolean after the matching node acknowledgement. An unconfirmed
 operation raises an error. A timeout leaves the outcome unknown because the
 node may have acted before its acknowledgement was lost.
 
-The capability uses the existing hardware identification and firmware
-capability table. It requires an identified Circle or Circle+ with a known
-firmware range that includes protocol 2.0. Stealth and Stealth+ are excluded,
-including Stealth models that share the Circle+ coordinator node type.
+The capability uses the existing feature lists shared by Circle and Stealth
+nodes and by Circle+ and Stealth coordinator models. The firmware capability
+table requires a known firmware range that includes protocol 2.0.
 
 | Action  | Request | Parameters after MAC | Node ACK |
 | ------- | ------- | -------------------- | -------- |
@@ -66,8 +65,8 @@ propagated. That lets the queue complete its writes and remove reply
 subscriptions normally, even if cancellation is requested more than once.
 The cancelled caller can wait through the remaining request timeouts and
 relay refresh. Other nodes and regular polling still use the USB queue
-independently. A poll containing only the action capability returns cached
-availability without asking the device for a schedule state.
+independently. Schedule control has no state reader, and ordinary polling
+does not send a schedule command.
 
 The simulated serial regression test
 `test_schedule_retry_precedes_later_disable` reproduced the field order
@@ -174,6 +173,8 @@ send schedule commands during setup or ordinary polling.
 - ACKs confirm actions. Relay samples describe the relay at the time of the
   read and cannot rule out brief changes between reads. No autonomous
   transition at a known scheduled time was observed.
+- Stealth and Stealth coordinator coverage is simulated. The physical tests
+  used Circle and Circle+ hardware.
 - Persistence of schedule state across a device power cycle was not
   independently established.
 - The status-readback findings apply to the reviewed messages and tested
