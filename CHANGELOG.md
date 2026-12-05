@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.48.0 - 2026-12-05
+
+PR (517)[https://github.com/plugwise/python-plugwise-usb/pull/517]: Add internal schedule control for Plugwise Circle(+) and Stealth devices, a contibutiun by @blb4github
+
 ## v0.47.9 - 2026-11-18
 
 PR [511](https://github.com/plugwise/python-plugwise-usb/pull/511): remove setting asyncio-loop debug to True
