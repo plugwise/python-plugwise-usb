@@ -69,6 +69,8 @@ class NodeResponseType(bytes, Enum):
     RELAY_SWITCHED_OFF = b"00DE"  # HN_SETRELAISPOSITION_OFF
     REAL_TIME_CLOCK_ACCEPTED = b"00DF"  # HN_SETRTCDATA_ACK
     RELAY_SWITCH_FAILED = b"00E2"  # HN_SETRELAISPOSITION_DENIED
+    SCHEDULE_ENABLED = b"00E4"
+    SCHEDULE_DISABLED = b"00E5"
     REAL_TIME_CLOCK_FAILED = b"00E7"  # HN_SETRTCDATA_NACK
     NODE_RESET_ACK = b"00F2"  # HN_REPLYROLECHANGED_OK
     NODE_RESET_FAIL = b"00F3"  # HN_REPLYROLECHANGED_NOT_OK
@@ -257,6 +259,7 @@ class NodeResponse(PlugwiseResponse):
                           CircleClockSetRequest
                           CirclePlusRealTimeClockSetRequest
                           CircleRelaySwitchRequest
+                          CircleActivateScheduleRequest
     """
 
     def __init__(self) -> None:
@@ -267,9 +270,12 @@ class NodeResponse(PlugwiseResponse):
         """Convert request into writable str."""
         if self.ack_id is None:
             return f"{super().__repr__()[:-1]}, ack=UNKNOWN)"
-        return (
-            f"{super().__repr__()[:-1]}, ack={str(NodeResponseType(self.ack_id).name)})"
+        ack = (
+            NodeResponseType(self.ack_id).name
+            if self.ack_id in NodeResponseType
+            else repr(self.ack_id)
         )
+        return f"{super().__repr__()[:-1]}, ack={ack})"
 
     @property
     def response_type(self) -> NodeResponseType:

@@ -1028,10 +1028,9 @@ class CircleClockGetRequest(PlugwiseRequest):
 
 
 class CircleActivateScheduleRequest(PlugwiseRequest):
-    """Request to switch Schedule on or off.
+    """Enable or disable the existing internal schedule.
 
-    Supported protocols : 1.0, 2.0
-    Response message    : <UNKNOWN> TODO:
+    Response message: NodeResponse
     """
 
     _identifier = b"0040"
@@ -1048,6 +1047,15 @@ class CircleActivateScheduleRequest(PlugwiseRequest):
         self._args.append(Int(val, length=2))
         # the second parameter is always 0x01
         self._args.append(Int(1, length=2))
+
+    async def send(self) -> NodeResponse | None:
+        """Send the request and wait for a node acknowledgement."""
+        result = await self._send_request()
+        if isinstance(result, NodeResponse) or result is None:
+            return result
+        raise MessageError(
+            f"Invalid response message. Received {result.__class__.__name__}, expected NodeResponse"
+        )
 
 
 class NodeAddToGroupRequest(PlugwiseRequest):

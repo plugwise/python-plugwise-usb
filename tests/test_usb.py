@@ -2861,6 +2861,7 @@ class TestStick:
                 pw_api.NodeFeature.PING,
                 pw_api.NodeFeature.RELAY,
                 pw_api.NodeFeature.RELAY_LOCK,
+                pw_api.NodeFeature.SCHEDULE_CONTROL,
                 pw_api.NodeFeature.ENERGY,
                 pw_api.NodeFeature.POWER,
             )
@@ -2913,6 +2914,7 @@ class TestStick:
                 pw_api.NodeFeature.PING,
                 pw_api.NodeFeature.RELAY,
                 pw_api.NodeFeature.RELAY_LOCK,
+                pw_api.NodeFeature.SCHEDULE_CONTROL,
                 pw_api.NodeFeature.ENERGY,
                 pw_api.NodeFeature.POWER,
             )

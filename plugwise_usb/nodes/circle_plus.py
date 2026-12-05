@@ -23,6 +23,7 @@ FEATURES_CIRCLE_PLUS = (
     NodeFeature.RELAY,
     NodeFeature.RELAY_INIT,
     NodeFeature.RELAY_LOCK,
+    NodeFeature.SCHEDULE_CONTROL,
     NodeFeature.ENERGY,
     NodeFeature.POWER,
     NodeFeature.CIRCLE,

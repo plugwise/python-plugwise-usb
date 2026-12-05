@@ -821,6 +821,13 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
         raise NotImplementedError()
 
     @raise_not_loaded
+    async def set_schedule_enabled(self, enabled: bool) -> bool:
+        """Reject schedule control on a node without support."""
+        raise FeatureError(
+            f"Internal schedule control is not supported for node {self.mac}"
+        )
+
+    @raise_not_loaded
     async def set_relay_lock(self, state: bool) -> bool:
         """Change lock of the relay."""
         if NodeFeature.RELAY_LOCK not in self._features:
