@@ -1,5 +1,9 @@
 # Changelog
 
+## Ongoing
+
+- PR [405](https://github.com/plugwise/python-plugwise-usb/pull/405): Try adding plus-device pairing (untested!!)
+
 ## v0.48.0 - 2026-12-05
 
 PR [517](https://github.com/plugwise/python-plugwise-usb/pull/517): Add internal schedule control for Plugwise Circle(+) and Stealth devices, a contibution by @blb4github
@@ -31,7 +35,7 @@ PR [422](https://github.com/plugwise/python-plugwise-usb/pull/422): Add missing 
 ## v0.47.3 - 2026-03-04
 
 - PR [418](https://github.com/plugwise/python-plugwise-usb/pull/418): Improve raise-message for better debugging
-- PR [405](https://github.com/plugwise/python-plugwise-usb/pull/405): Fix recent Ruff errors
+- PR [409](https://github.com/plugwise/python-plugwise-usb/pull/409): Fix recent Ruff errors
 
 ## v0.47.2 - 2026-01-29
 
