@@ -73,6 +73,13 @@ RESPONSE_MESSAGES = {
         + b"00"  # existing
         + b"01",  # allowed
     ),
+    b"\x05\x05\x03\x030004010100000000000000000098765432101234A79A\r\n": (
+        "Second pair request of plus-device 0098765432101234",
+        b"000000C1",  # Success ack
+        b"0005"  # response msg_id
+        + b"00"  # existing
+        + b"01",  # allowed
+    ),
     b"\x05\x05\x03\x0300230123456789012345A0EC\r\n": (
         "Node Info of stick 0123456789012345",
         b"000000C1",  # Success ack
@@ -377,9 +384,31 @@ class TestStick:
         return
 
     @pytest.mark.asyncio
+    async def test_pair_plus_invalid_mac(self) -> None:
+        """Test pairing rejects an invalid MAC address."""
+        controller = pw_connection.StickController()
+
+        with pytest.raises(pw_exceptions.NodeError, match="MAC invalid"):
+            await controller.pair_plus_device("invalid")
+
+    @pytest.mark.asyncio
+    async def test_pair_plus_request_special_ids(self) -> None:
+        """Test both pairing request special identifiers."""
+        first_request = pw_requests.CirclePlusConnectRequest(
+            None, b"0098765432101234", b"0001"
+        )
+        second_request = pw_requests.CirclePlusConnectRequest(
+            None, b"0098765432101234", b"0101"
+        )
+
+        assert b"00040001" in first_request.serialize()
+        assert b"00040101" in second_request.serialize()
+
+    @pytest.mark.asyncio
     async def test_pair_plus(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test pairing a plus-device."""
         # mock_serial = MockSerial(None)
+        monkeypatch.setattr(pw_connection, "PAIR_PLUS_REJOIN_DELAY", 0)
         monkeypatch.setattr(
             pw_connection_manager,
             "create_serial_connection",
@@ -392,7 +421,7 @@ class TestStick:
         await stick.initialize()
 
         await asyncio.sleep(0.2)
-        await stick.plus_pair_request("0098765432101234")
+        assert await stick.plus_pair_request("0098765432101234")
         await asyncio.sleep(0.2)
 
         await stick.disconnect()

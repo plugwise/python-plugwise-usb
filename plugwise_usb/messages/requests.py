@@ -396,6 +396,18 @@ class CirclePlusConnectRequest(PlugwiseRequest):
     _identifier = b"0004"
     _reply_identifier = b"0005"
 
+    def __init__(
+        self,
+        send_fn: Callable[[PlugwiseRequest, bool], Awaitable[PlugwiseResponse | None]],
+        mac: bytes | None,
+        special_id: bytes = b"0001",
+    ) -> None:
+        """Initialize CirclePlusConnectRequest message object."""
+        super().__init__(send_fn, mac)
+        if len(special_id) != 4:
+            raise MessageError("CirclePlus special ID must contain four bytes")
+        self._special_id = special_id
+
     async def send(self) -> CirclePlusConnectResponse | None:
         """Send request."""
         result = await self._send_request()
@@ -418,9 +430,8 @@ class CirclePlusConnectRequest(PlugwiseRequest):
          - and args: byte.
 
         """
-        special_id = b"0001"
         args = b"0000000000000000"
-        msg: bytes = self._identifier + special_id + args
+        msg: bytes = self._identifier + self._special_id + args
         if self._mac is not None:
             msg += self._mac
         checksum = self.calculate_checksum(msg)

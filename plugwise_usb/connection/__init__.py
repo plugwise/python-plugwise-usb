@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 import logging
 from typing import Any
 
 from ..api import StickEvent
-from ..constants import UTF8
+from ..constants import MAX_RETRIES, UTF8
 from ..exceptions import MessageError, NodeError, StickError
 from ..helpers.util import validate_mac, version_to_model
 from ..messages.requests import (
@@ -29,6 +30,7 @@ from .manager import StickConnectionManager
 from .queue import StickQueue
 
 _LOGGER = logging.getLogger(__name__)
+PAIR_PLUS_REJOIN_DELAY = 30
 
 
 class StickController:
@@ -217,16 +219,20 @@ class StickController:
         if not validate_mac(mac):
             raise NodeError(f"Pairing failed: MAC {mac} invalid")
 
-        # Collect network info
-        try:
-            request = StickNetworkInfoRequest(self.send)
-            info_response = await request.send()
-        except MessageError as exc:
-            raise NodeError(f"Pairing failed: {exc}") from exc
+        # Collect network info and initialize the Stick repeatedly until it is ready.
+        info_response = None
+        for _ in range(MAX_RETRIES):
+            try:
+                info_request = StickNetworkInfoRequest(self.send)
+                info_response = await info_request.send()
+                init_request = StickInitRequest(self.send)
+                await init_request.send()
+            except MessageError as exc:
+                raise NodeError(f"Pairing failed: {exc}") from exc
+            if info_response is not None:
+                break
         if info_response is None:
-            raise NodeError(
-                "Pairing failed, StickNetworkInfoResponse is None"
-            ) from None
+            raise NodeError("Pairing failed, StickNetworkInfoResponse is None") from None
 
         # Init Stick
         try:
@@ -237,16 +243,44 @@ class StickController:
             ) from exc
 
         try:
-            request = CirclePlusConnectRequest(self.send, bytes(mac, UTF8))
-            response = await request.send()
+            first_request = CirclePlusConnectRequest(
+                self.send, bytes(mac, UTF8), b"0001"
+            )
+            first_response = await first_request.send()
         except MessageError as exc:
             raise NodeError(f"Pairing failed: {exc}") from exc
-        if response is None:
+        if first_response is None:
             raise NodeError(
                 "Pairing failed, CirclePlusConnectResponse is None"
             ) from None
-        if response.allowed.value != 1:
+        if first_response.allowed.value != 1:
             raise NodeError("Pairing failed, not allowed")
+
+        await asyncio.sleep(PAIR_PLUS_REJOIN_DELAY)
+
+        try:
+            second_request = CirclePlusConnectRequest(
+                self.send, bytes(mac, UTF8), b"0101"
+            )
+            second_response = await second_request.send()
+        except MessageError as exc:
+            raise NodeError(f"Pairing failed: {exc}") from exc
+        if second_response is None:
+            raise NodeError(
+                "Pairing failed, second CirclePlusConnectResponse is None"
+            ) from None
+        if second_response.allowed.value != 1:
+            raise NodeError("Pairing failed, not allowed")
+
+        try:
+            init_request = StickInitRequest(self.send)
+            init_response = await init_request.send()
+        except MessageError as exc:
+            raise NodeError(f"Pairing failed: {exc}") from exc
+        if not isinstance(init_response, StickInitResponse):
+            raise NodeError(
+                "Pairing failed, Stick did not return a full initialization response"
+            ) from None
 
         return True
 
