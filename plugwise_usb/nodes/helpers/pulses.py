@@ -102,8 +102,8 @@ class PulseCollection:
         counter = 0
         if self._logs is None:
             return counter
-        for address in self._logs:
-            counter += len(self._logs[address])
+        for _, records in self._logs.items():
+            counter += len(records)
         return counter
 
     @property
@@ -708,8 +708,8 @@ class PulseCollection:
         self._first_log_production_timestamp = None
         if self._logs is None:
             return
-        for address in self._logs:
-            for slot, log_record in self._logs[address].items():
+        for address, records in self._logs.items():
+            for slot, log_record in records.items():
                 if log_record.is_consumption:
                     if self._last_log_consumption_timestamp is None:
                         self._last_log_consumption_timestamp = log_record.timestamp
