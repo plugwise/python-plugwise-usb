@@ -69,6 +69,8 @@ CIRCLE_PLUS_FIRMWARE_SUPPORT: Final = {
     datetime(2012, 4, 19, 14, 3, 55, tzinfo=UTC): SupportedVersions(min=2.0, max=2.5),
     # SMA firmware 2015-06-16
     datetime(2015, 6, 18, 14, 42, 54, tzinfo=UTC): SupportedVersions(min=2.0, max=2.6),
+    # 2015-09-18 08:52:14+00:00
+    datetime(2015, 9, 18, 8, 52, 14, tzinfo=UTC): SupportedVersions(min=2.0, max=2.6),
     # New Flash Update
     datetime(2017, 7, 11, 16, 5, 57, tzinfo=UTC): SupportedVersions(min=2.0, max=2.6),
 }
