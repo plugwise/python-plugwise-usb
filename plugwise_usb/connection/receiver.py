@@ -100,7 +100,7 @@ class StickReceiver(Protocol):
 
         # Message processing
         self._message_queue: PriorityQueue[PlugwiseResponse] = PriorityQueue()
-        self._last_processed_messages: list[bytes] = []
+        self._last_processed_messages: list[tuple[bytes, bytes, bytes | None]] = []
         self._current_seq_id: bytes | None = None
         self._responses: dict[bytes, Callable[[PlugwiseResponse], None]] = {}
         self._message_worker_task: Task[None] | None = None
@@ -430,10 +430,12 @@ class StickReceiver(Protocol):
         self, node_response: PlugwiseResponse
     ) -> None:
         """Call callback for all node response message subscribers."""
-        if node_response.seq_id is None:
+        seq_id = node_response.seq_id
+        if seq_id is None:
             return
 
-        if node_response.seq_id in self._last_processed_messages:
+        response_key = (seq_id, node_response.identifier, node_response._mac)
+        if response_key in self._last_processed_messages:
             _LOGGER.debug("Drop previously processed duplicate %s", node_response)
             return
 
@@ -461,17 +463,17 @@ class StickReceiver(Protocol):
 
         self._node_subscription_lock.release()
         if len(notify_tasks) > 0:
-            _LOGGER.info("Received %s %s", node_response, node_response.seq_id)
-            if node_response.seq_id not in BROADCAST_IDS:
-                self._last_processed_messages.append(node_response.seq_id)
+            _LOGGER.info("Received %s %s", node_response, seq_id)
+            if seq_id not in BROADCAST_IDS:
+                self._last_processed_messages.append(response_key)
             # Limit tracking to only the last appended request (FIFO)
             self._last_processed_messages = self._last_processed_messages[
                 -CACHED_REQUESTS:
             ]
 
             # Cleanup pending task
-            if node_response.seq_id in self._delayed_processing_tasks:
-                del self._delayed_processing_tasks[node_response.seq_id]
+            if seq_id in self._delayed_processing_tasks:
+                del self._delayed_processing_tasks[seq_id]
 
             # execute callbacks
             _LOGGER.debug(

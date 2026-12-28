@@ -1436,6 +1436,49 @@ class TestStick:
         assert not energy_counter_p_h.is_consumption
 
     @pytest.mark.asyncio
+    async def test_node_response_deduplication_uses_response_identity(self) -> None:
+        """Keep distinct responses sharing a sequence ID and drop exact duplicates."""
+        receiver = pw_receiver.StickReceiver()
+        received: list[tuple[bytes, bytes | None]] = []
+
+        async def record_response(response: Any) -> bool:
+            received.append((response.identifier, response._mac))
+            return True
+
+        unsubscribe = await receiver.subscribe_to_node_responses(record_response)
+        try:
+            seq_id = b"00F1"
+            network_info = pw_responses.StickNetworkInfoResponse()
+            network_info.seq_id = seq_id
+            node_specific = pw_responses.NodeSpecificResponse()
+            node_specific.seq_id = seq_id
+            node_info_a = pw_responses.NodeInfoResponse()
+            node_info_a.seq_id = seq_id
+            node_info_a._mac = b"1111222233334444"
+            node_info_b = pw_responses.NodeInfoResponse()
+            node_info_b.seq_id = seq_id
+            node_info_b._mac = b"5555666677778888"
+
+            for response in (
+                network_info,
+                node_specific,
+                node_specific,
+                node_info_a,
+                node_info_b,
+                node_info_b,
+            ):
+                await receiver._notify_node_response_subscribers(response)
+        finally:
+            unsubscribe()
+
+        assert received == [
+            (b"0002", None),
+            (b"0003", None),
+            (b"0024", b"1111222233334444"),
+            (b"0024", b"5555666677778888"),
+        ]
+
+    @pytest.mark.asyncio
     async def test_creating_request_messages(self) -> None:
         """Test create request message."""
         node_network_info_request = pw_requests.StickNetworkInfoRequest(
