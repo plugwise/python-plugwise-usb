@@ -1439,7 +1439,7 @@ class TestStick:
     async def test_creating_request_messages(self) -> None:
         """Test create request message."""
         node_network_info_request = pw_requests.StickNetworkInfoRequest(
-            self.dummy_fn, None
+            self.dummy_fn
         )
         assert node_network_info_request.serialize() == b"\x05\x05\x03\x030001CAAB\r\n"
         circle_plus_connect_request = pw_requests.CirclePlusConnectRequest(
