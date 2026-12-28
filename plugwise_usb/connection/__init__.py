@@ -381,11 +381,11 @@ class StickController:
                     node_specific_future,
                     timeout=NODE_TIME_OUT,
                 )
-            except TimeoutError:
-                _LOGGER.warning(
-                    "Pairing NodeSpecificResponse timeout; continuing "
-                    "with the received Stick response"
-                )
+            except TimeoutError as exc:
+                raise NodeError(
+                    "Pairing failed, NodeSpecificResponse was not received "
+                    "after network refresh"
+                ) from exc
             try:
                 _LOGGER.debug(
                     "Pairing sending StickInitRequest after network refresh"
