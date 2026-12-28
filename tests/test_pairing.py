@@ -138,10 +138,7 @@ def inc_seq_id(seq_id: bytes | None) -> bytes:
     temp_int = int(seq_id, 16) + 1
     if temp_int >= 65532:
         temp_int = 0
-    temp_str = str(hex(temp_int)).lstrip("0x").upper()
-    while len(temp_str) < 4:
-        temp_str = "0" + temp_str
-    return temp_str.encode()
+    return f"{temp_int:04X}".encode()
 
 
 def construct_message(data: bytes, seq_id: bytes = b"0000") -> bytes:
@@ -383,6 +380,10 @@ class TestStick:
         """Callable dummy routine."""
         return
 
+    def test_inc_seq_id_preserves_leading_zero(self) -> None:
+        """Test incrementing a sequence ID whose hex value starts with zero."""
+        assert inc_seq_id(b"000F") == b"0010"
+
     @pytest.mark.asyncio
     async def test_pair_plus_invalid_mac(self) -> None:
         """Test pairing rejects an invalid MAC address."""
@@ -407,18 +408,19 @@ class TestStick:
     @pytest.mark.asyncio
     async def test_pair_plus(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test pairing a plus-device."""
-        # mock_serial = MockSerial(None)
+        mock_serial = MockSerial(None)
         monkeypatch.setattr(pw_connection, "PAIR_PLUS_REJOIN_DELAY", 0)
         monkeypatch.setattr(
             pw_connection_manager,
             "create_serial_connection",
-            MockSerial(None).mock_connection,
+            mock_serial.mock_connection,
         )
         monkeypatch.setattr(pw_sender, "STICK_TIME_OUT", 0.1)
         monkeypatch.setattr(pw_requests, "NODE_TIME_OUT", 0.5)
         stick = pw_stick.Stick(port="test_port", cache_enabled=False)
         await stick.connect("test_port")
-        await stick.initialize()
+        assert await stick.initialize()
+        assert stick._network is not None
 
         await asyncio.sleep(0.2)
         assert await stick.plus_pair_request("0098765432101234")
