@@ -1170,22 +1170,24 @@ class PlugwiseCircle(PlugwiseBaseNode):
 
     async def unload(self) -> None:
         """Deactivate and unload node features."""
-        self._loaded = False
-        if (
-            self._retrieve_energy_logs_task is not None
-            and not self._retrieve_energy_logs_task.done()
-        ):
-            self._retrieve_energy_logs_task.cancel()
+        try:
+            if (
+                self._retrieve_energy_logs_task is not None
+                and not self._retrieve_energy_logs_task.done()
+            ):
+                self._retrieve_energy_logs_task.cancel()
 
-        if self._cache_enabled:
-            await self._energy_log_records_save_to_cache()
+            if self._cache_enabled:
+                await self._energy_log_records_save_to_cache()
 
-        if self._clock_synchronize_task:
-            self._clock_synchronize_task.cancel()
-            await gather(self._clock_synchronize_task, return_exceptions=True)
-            self._clock_synchronize_task = None
+            if self._clock_synchronize_task:
+                self._clock_synchronize_task.cancel()
+                await gather(self._clock_synchronize_task, return_exceptions=True)
+                self._clock_synchronize_task = None
 
-        await super().unload()
+            await super().unload()
+        finally:
+            self._loaded = False
 
     @raise_not_loaded
     async def set_relay_init(self, state: bool) -> bool:

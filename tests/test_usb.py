@@ -5,6 +5,7 @@ from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime as dt, timedelta as td
 import importlib
 import logging
+from pathlib import Path
 import random
 from typing import Any
 from unittest.mock import MagicMock, Mock, patch
@@ -1876,6 +1877,66 @@ class TestStick:
                     "energy_collection;102:4:2024-3-14-19-0-0:47|102:3:2024-3-14-18-0-0:48|102:2:2024-3-14-17-0-0:45\n",
                 ]
             )
+
+    @pytest.mark.asyncio
+    async def test_node_initialize_writes_populated_cache(self, tmp_path: Path) -> None:
+        """Persist cache state populated before node initialization completes."""
+        controller = MockStickController()
+
+        async def loaded_callback(event: Any, mac: str) -> None:
+            assert event is not None and mac
+
+        node = pw_node.PlugwiseBaseNode(
+            "0123456789ABCDEF",
+            pw_api.NodeType.CIRCLE,
+            controller,
+            loaded_callback,
+        )
+        node.cache_folder = str(tmp_path)
+        node.cache_enabled = True
+        node._loaded = True
+        node._set_cache("firmware", "2024-1-1-0-0-0")
+        await node._node_cache.initialize_cache()
+
+        await node.initialize()
+
+        assert (tmp_path / "0123456789ABCDEF.cache").read_text(
+            encoding="utf-8"
+        ) == "firmware;2024-1-1-0-0-0\n"
+
+    @pytest.mark.asyncio
+    async def test_circle_unload_writes_cache_before_clearing_loaded(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Flush node cache while the Circle remains loaded."""
+        controller = MockStickController()
+
+        async def loaded_callback(event: Any, mac: str) -> None:
+            assert event is not None and mac
+
+        async def save_energy_cache() -> None:
+            pass
+
+        node = pw_circle.PlugwiseCircle(
+            "0123456789ABCDEF",
+            pw_api.NodeType.CIRCLE,
+            controller,
+            loaded_callback,
+        )
+        node.cache_folder = str(tmp_path)
+        node.cache_enabled = True
+        node._loaded = True
+        node._initialized = True
+        node._set_cache("firmware", "2024-1-1-0-0-0")
+        await node._node_cache.initialize_cache()
+        monkeypatch.setattr(node, "_energy_log_records_save_to_cache", save_energy_cache)
+
+        await node.unload()
+
+        assert not node.is_loaded
+        assert (tmp_path / "0123456789ABCDEF.cache").read_text(
+            encoding="utf-8"
+        ) == "firmware;2024-1-1-0-0-0\n"
 
     @pytest.mark.asyncio
     async def test_base_node(self, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa:  PLR0915

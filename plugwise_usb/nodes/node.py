@@ -419,6 +419,8 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
             minutes=SUPPRESS_INITIALIZATION_WARNINGS
         )
         self._initialized = True
+        if self._node_cache.states:
+            await self.save_cache(trigger_only=False)
 
     async def _available_update_state(
         self, available: bool, timestamp: datetime | None = None
