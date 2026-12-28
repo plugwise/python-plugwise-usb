@@ -406,6 +406,85 @@ class TestStick:
         assert b"00040101" in second_request.serialize()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("elapsed", "first_info_response", "expected_wait"),
+        [
+            (15.0, False, 20.0),
+            (10.0, True, 25.0),
+            (36.0, True, None),
+        ],
+    )
+    async def test_pair_plus_retry_interval(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        elapsed: float,
+        first_info_response: bool,
+        expected_wait: float | None,
+    ) -> None:
+        """Space network-info retries from the previous transport send."""
+        controller = pw_connection.StickController()
+        loop = asyncio.get_running_loop()
+        node_specific_future: asyncio.Future[Any] = loop.create_future()
+        sleep_durations: list[float] = []
+        sent_at: list[float] = []
+
+        async def subscribe_to_node_specific_response() -> tuple[
+            asyncio.Future[Any], Callable[[], None]
+        ]:
+            return node_specific_future, lambda: None
+
+        async def record_sleep(delay: float) -> None:
+            sleep_durations.append(delay)
+
+        class StubNetworkInfoRequest:
+            def __init__(self, _: Any) -> None:
+                self.attempt = len(sent_at)
+                self.last_sent_at: float | None = None
+
+            async def send(self) -> Any:
+                now = loop.time()
+                self.last_sent_at = now - (elapsed if self.attempt == 0 else 0)
+                sent_at.append(self.last_sent_at)
+                if self.attempt == 0 and not first_info_response:
+                    return None
+                return pw_responses.StickNetworkInfoResponse()
+
+        class StubStickInitRequest:
+            def __init__(self, _: Any) -> None:
+                pass
+
+            async def send(self) -> Any:
+                if len(sent_at) > 1 and not node_specific_future.done():
+                    node_specific_future.set_result(
+                        pw_responses.NodeSpecificResponse()
+                    )
+                return pw_responses.StickInitShortResponse()
+
+        monkeypatch.setattr(
+            controller,
+            "_subscribe_to_node_specific_response",
+            subscribe_to_node_specific_response,
+        )
+        monkeypatch.setattr(
+            pw_connection,
+            "StickNetworkInfoRequest",
+            StubNetworkInfoRequest,
+        )
+        monkeypatch.setattr(
+            pw_connection,
+            "StickInitRequest",
+            StubStickInitRequest,
+        )
+        monkeypatch.setattr(pw_connection.asyncio, "sleep", record_sleep)
+
+        await controller._initialize_plus_pairing()
+
+        if expected_wait is None:
+            assert not sleep_durations
+        else:
+            assert sleep_durations == pytest.approx([expected_wait], abs=0.01)
+
+    @pytest.mark.asyncio
     async def test_pair_plus(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test pairing a plus-device."""
         mock_serial = MockSerial(None)

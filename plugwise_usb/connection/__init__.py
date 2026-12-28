@@ -290,14 +290,21 @@ class StickController:
         )
         try:
             short_init_response = None
+            loop = asyncio.get_running_loop()
+            last_sent_at: float | None = None
             for attempt in range(MAX_RETRIES):
-                if attempt:
-                    _LOGGER.debug(
-                        "Waiting %s seconds before StickNetworkInfoRequest retry %s",
-                        PAIR_PLUS_NETWORK_INFO_DELAY,
-                        attempt + 1,
+                if last_sent_at is not None:
+                    remaining_delay = PAIR_PLUS_NETWORK_INFO_DELAY - (
+                        loop.time() - last_sent_at
                     )
-                    await asyncio.sleep(PAIR_PLUS_NETWORK_INFO_DELAY)
+                    if remaining_delay > 0:
+                        _LOGGER.debug(
+                            "Waiting %.1f seconds before StickNetworkInfoRequest "
+                            "retry %s",
+                            remaining_delay,
+                            attempt + 1,
+                        )
+                        await asyncio.sleep(remaining_delay)
                 _LOGGER.debug(
                     "Pairing initialization attempt %s of %s",
                     attempt + 1,
@@ -306,6 +313,7 @@ class StickController:
                 try:
                     info_request = StickNetworkInfoRequest(self.send)
                     info_response = await info_request.send()
+                    last_sent_at = info_request.last_sent_at
                     if info_response is None:
                         _LOGGER.debug(
                             "Pairing received no StickNetworkInfoResponse "

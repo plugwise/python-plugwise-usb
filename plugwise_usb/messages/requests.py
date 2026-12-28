@@ -78,6 +78,7 @@ class PlugwiseRequest(PlugwiseMessage):
         self._send_fn = send_fn
         self._max_retries: int = MAX_RETRIES
         self._loop = get_running_loop()
+        self._last_sent_at: float | None = None
         self._response: PlugwiseResponse | None = None
         self._stick_subscription_fn: (
             Callable[
@@ -145,6 +146,15 @@ class PlugwiseRequest(PlugwiseMessage):
                 f"Unable to set seq_id to {seq_id!r}. Already set to {self._seq_id!r}"
             )
         self._seq_id = seq_id
+
+    @property
+    def last_sent_at(self) -> float | None:
+        """Return the event-loop time when this request was last sent."""
+        return self._last_sent_at
+
+    def mark_sent(self) -> None:
+        """Record the time this request is sent to the transport."""
+        self._last_sent_at = self._loop.time()
 
     async def subscribe_to_response(
         self,
