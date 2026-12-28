@@ -41,6 +41,7 @@ from ..exceptions import MessageError
 from ..messages import Priority
 from ..messages.responses import (
     BROADCAST_IDS,
+    NodeRejoinResponse,
     PlugwiseResponse,
     StickResponse,
     StickResponseType,
@@ -491,6 +492,10 @@ class StickReceiver(Protocol):
                     task_result,
                     node_response,
                 )
+            return
+
+        if isinstance(node_response, NodeRejoinResponse):
+            _LOGGER.debug("Ignoring unhandled %s", node_response)
             return
 
         if node_response.retries > 10:

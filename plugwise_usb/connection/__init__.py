@@ -211,9 +211,9 @@ class StickController:
           The time between sending the individual StickNetworkInfoRequests must be 35 seconds.
           Keep repeating unit a NodeSpecificResponse (0002) is receiced to a StickInitRequest.
           Always send a StickInitRequest following the reception of a StickNetworkInfoResponse.
-        - Then, 5 seconds after the StickInitShortResponse, send the first CirclePlusConnectRequest with bitfield 0001. The responses will be a CirclePlusConnectResponse, the Node will send a NodeRejoinResponse.
+        - Then, 5 seconds after the StickInitShortResponse, send the first CirclePlusConnectRequest with bitfield 0001. The responses will be a CirclePlusConnectResponse, the Stick will send a NodeRejoinResponse which can be ignored.
         - 15 seconds after receiving the CirclePlusConnectResponse, send a single StickNetworkInfoRequest. Wait for the NodeSpecificResponse and StickNetworkInfoResponse to arrive, then send a StickInitRequest, the answer should be a StickInitShortResponse.
-        - Next, 5 seconds after this last StickInitShortResponse, send the second CirclePlusConnectRequest now with bitfield set to 0101. The responses will be again NodeRejoinResponse and CirclePlusConnectResponse.
+        - Next, 5 seconds after this last StickInitShortResponse, send the second CirclePlusConnectRequest now with bitfield set to 0101. The responses will be again the Stick NodeRejoinResponse and CirclePlusConnectResponse.
         - 5 seconds after receiving the CirclePlusConnectResponse, send a single StickInitRequest. The response should now be the StickInitResponse indicating that the pairing has succeeded.
 
         After this process has finished, a Node discovery can be executed.

@@ -1452,6 +1452,8 @@ class TestStick:
             network_info.seq_id = seq_id
             node_specific = pw_responses.NodeSpecificResponse()
             node_specific.seq_id = seq_id
+            node_rejoin = pw_responses.NodeRejoinResponse()
+            node_rejoin.seq_id = b"FFFD"
             node_info_a = pw_responses.NodeInfoResponse()
             node_info_a.seq_id = seq_id
             node_info_a._mac = b"1111222233334444"
@@ -1463,6 +1465,7 @@ class TestStick:
                 network_info,
                 node_specific,
                 node_specific,
+                node_rejoin,
                 node_info_a,
                 node_info_b,
                 node_info_b,
@@ -1474,9 +1477,30 @@ class TestStick:
         assert received == [
             (b"0002", None),
             (b"0003", None),
+            (b"0061", None),
             (b"0024", b"1111222233334444"),
             (b"0024", b"5555666677778888"),
         ]
+
+    @pytest.mark.asyncio
+    async def test_unhandled_node_rejoin_response_is_ignored(self) -> None:
+        """Do not retry NodeRejoinResponse when no subscriber is active."""
+        receiver = pw_receiver.StickReceiver()
+        node_rejoin = pw_responses.NodeRejoinResponse()
+        node_rejoin.seq_id = b"FFFD"
+
+        try:
+            await receiver._notify_node_response_subscribers(node_rejoin)
+            assert node_rejoin.retries == 0
+            assert receiver._delayed_processing_tasks == {}
+        finally:
+            for task in receiver._delayed_processing_tasks.values():
+                task.cancel()
+            if receiver._delayed_processing_tasks:
+                await asyncio.gather(
+                    *receiver._delayed_processing_tasks.values(),
+                    return_exceptions=True,
+                )
 
     @pytest.mark.asyncio
     async def test_creating_request_messages(self) -> None:
