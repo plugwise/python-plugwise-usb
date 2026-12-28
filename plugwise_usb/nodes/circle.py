@@ -50,6 +50,7 @@ from ..messages.requests import (
 )
 from ..messages.responses import (
     CircleRelayInitStateResponse,
+    NodeAckResponse,
     NodeAckResponseType,
     NodeInfoResponse,
     NodeResponseType,
@@ -1059,8 +1060,8 @@ class PlugwiseCircle(PlugwiseBaseNode):
                     "Node %s failed to load relay_init state from cache",
                     self._mac_in_str,
                 )
-            if result:
-                result = False
+                if result:
+                    result = False
 
         return result
 
@@ -1100,14 +1101,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
         ):
             _LOGGER.debug("Failed to retrieve node info for %s", self._mac_in_str)
         if NodeFeature.RELAY_INIT in self._features:
-            if (state := await self._relay_init_get()) is not None:
-                self._relay_config = replace(self._relay_config, init_state=state)
-            else:
-                _LOGGER.debug(
-                    "Failed to initialized node %s, relay init", self._mac_in_str
-                )
-                self._initialized = False
-                return False
+            await self._relay_init_get()
 
         await super().initialize()
         if self._clock_synchronize_task is None or self._clock_synchronize_task.done():
@@ -1196,10 +1190,24 @@ class PlugwiseCircle(PlugwiseBaseNode):
             raise FeatureError(
                 f"Configuration of initial power-up relay state is not supported for node {self.mac}"
             )
-        await self._relay_init_set(state)
-        if self._relay_config.init_state is None:
-            raise NodeError("Failed to configure relay init setting")
-        return self._relay_config.init_state
+        return await self._relay_init_set(state)
+
+    def _relay_init_response_state(
+        self, response: CircleRelayInitStateResponse, is_set: bool
+    ) -> bool:
+        """Validate and return the state carried by a relay-init response."""
+        if response.is_get.value != int(is_set):
+            operation = "set" if is_set else "get"
+            raise NodeError(
+                f"Unexpected relay init response mode for {self._mac_in_str}: "
+                f"expected {operation}, received {response.is_get.value}"
+            )
+        if response.relay.value not in (0, 1):
+            raise NodeError(
+                f"Invalid relay init state for {self._mac_in_str}: "
+                f"{response.relay.value}"
+            )
+        return response.relay.value == 1
 
     async def _relay_init_get(self) -> bool | None:
         """Get current configuration of the power-up state of the relay. Returns None if retrieval failed."""
@@ -1223,12 +1231,27 @@ class PlugwiseCircle(PlugwiseBaseNode):
             return None
 
         if isinstance(response, CircleRelayInitStateResponse):
+            try:
+                state = self._relay_init_response_state(response, is_set=False)
+            except NodeError as err:
+                _LOGGER.warning("Invalid relay init response: %s", err)
+                return None
             _LOGGER.debug("Successful get of relay init state for %s", self._mac_in_str)
-            state = response.relay.value == 1
             await self._relay_init_update_state(state)
             return state
+        if isinstance(response, NodeAckResponse):
+            _LOGGER.warning(
+                "Received acknowledgement without relay init state from %s; "
+                "retaining any cached state",
+                self._mac_in_str,
+            )
+            return None
+        raise NodeError(
+            f"Unexpected relay init response type for {self._mac_in_str}: "
+            f"{type(response).__name__}"
+        )
 
-    async def _relay_init_set(self, state: bool) -> None:
+    async def _relay_init_set(self, state: bool) -> bool:
         """Configure relay init state."""
         if NodeFeature.RELAY_INIT not in self._features:
             raise NodeError(
@@ -1244,25 +1267,61 @@ class PlugwiseCircle(PlugwiseBaseNode):
             raise NodeError(f"{self._mac_in_str} error: {err}") from err
 
         if (response := await request.send()) is None:
-            _LOGGER.warning(
-                "No response from %s to configure relay init setting", self._mac_in_str
+            message = (
+                f"No response from {self._mac_in_str} to configure relay init setting"
             )
-            return None
+            _LOGGER.warning(message)
+            raise NodeError(message)
 
-        if response.node_ack_type == NodeAckResponseType.DEFAULT_FAIL:
-            _LOGGER.warning("Failed to set relay init state for %s", self._mac_in_str)
-            return None
+        if isinstance(response, CircleRelayInitStateResponse):
+            relay_state = self._relay_init_response_state(response, is_set=True)
+        elif isinstance(response, NodeAckResponse):
+            try:
+                ack_type = response.node_ack_type
+            except ValueError as err:
+                raise NodeError(
+                    f"Invalid relay init acknowledgement from {self._mac_in_str}"
+                ) from err
+            if ack_type != NodeAckResponseType.DEFAULT_ACK:
+                message = (
+                    f"Failed to set relay init state for {self._mac_in_str} "
+                    f"(ack={ack_type.name})"
+                )
+                _LOGGER.warning(message)
+                raise NodeError(message)
+            relay_state = state
+        else:
+            raise NodeError(
+                f"Unexpected relay init response type for {self._mac_in_str}: "
+                f"{type(response).__name__}"
+            )
 
-        if response.node_ack_type == NodeAckResponseType.DEFAULT_ACK:
-            _LOGGER.debug("Successful set relay init state for %s", self._mac_in_str)
-            await self._relay_init_update_state(state)
+        if relay_state != state:
+            message = (
+                f"Failed to set relay init state for {self._mac_in_str}: "
+                f"requested {state}, received {relay_state}"
+            )
+            _LOGGER.warning(message)
+            raise NodeError(message)
+
+        _LOGGER.debug("Successful set relay init state for %s", self._mac_in_str)
+        await self._relay_init_update_state(relay_state)
+        return relay_state
 
     async def _relay_init_load_from_cache(self) -> bool:
         """Load relay init state from cache. Returns True if retrieval was successful."""
         if (cached_relay_data := self._get_cache(CACHE_RELAY_INIT)) is not None:
-            relay_init_state = False
             if cached_relay_data == "True":
                 relay_init_state = True
+            elif cached_relay_data == "False":
+                relay_init_state = False
+            else:
+                _LOGGER.warning(
+                    "Invalid relay init state in cache for %s: %r",
+                    self._mac_in_str,
+                    cached_relay_data,
+                )
+                return False
             await self._relay_init_update_state(relay_init_state)
             return True
         return False

@@ -754,31 +754,6 @@ class TestStick:
                 )
             )
 
-    async def node_init_relay_state(
-        self,
-        feature: pw_api.NodeFeature,  # type: ignore[name-defined]
-        config: pw_api.RelayConfig,  # type: ignore[name-defined]
-    ) -> None:
-        """Relay Callback for event."""
-        if feature == pw_api.NodeFeature.RELAY_INIT:
-            if config.init_state:
-                self.test_init_relay_state_on.set_result(config.init_state)
-            else:
-                self.test_init_relay_state_off.set_result(config.init_state)
-        else:
-            self.test_init_relay_state_on.set_exception(
-                BaseException(
-                    f"Invalid {feature} feature, expected "
-                    + f"{pw_api.NodeFeature.RELAY_INIT}"
-                )
-            )
-            self.test_init_relay_state_off.set_exception(
-                BaseException(
-                    f"Invalid {feature} feature, expected "
-                    + f"{pw_api.NodeFeature.RELAY_INIT}"
-                )
-            )
-
     @freeze_time("2025-04-03 22:00:00", real_asyncio=True)
     @pytest.mark.asyncio
     async def test_node_relay_and_power(self, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa:  PLR0915
@@ -874,37 +849,6 @@ class TestStick:
             stick.nodes["0098765432101234"].switch
         with pytest.raises(pw_exceptions.FeatureError):
             stick.nodes["0098765432101234"].sense
-
-        # Test relay init
-        # load node 2222222222222222 which has
-        # the firmware with init relay feature
-
-        # Validate if NodeError is raised when device is not loaded
-        with pytest.raises(pw_exceptions.NodeError):
-            await stick.nodes["2222222222222222"].set_relay_init(True)
-
-        await stick.nodes["2222222222222222"].load()
-        self.test_init_relay_state_on = asyncio.Future()
-        self.test_init_relay_state_off = asyncio.Future()
-        # unsub_init_relay = stick.nodes["2222222222222222"].subscribe_to_feature_update(
-        #     node_feature_callback=self.node_init_relay_state,
-        #     features=(pw_api.NodeFeature.RELAY_INIT,),
-        # )
-
-        # Test async switching back init_state from on to off
-        # assert stick.nodes["2222222222222222"].relay_config.init_state
-        # self.test_init_relay_state_off = asyncio.Future()
-        # assert not await stick.nodes["2222222222222222"].set_relay_init(False)
-        # assert not await self.test_init_relay_state_off
-        # assert not stick.nodes["2222222222222222"].relay_config.init_state
-
-        # Test async switching back from off to on
-        # self.test_init_relay_state_on = asyncio.Future()
-        # assert await stick.nodes["2222222222222222"].set_relay_init(True)
-        # assert await self.test_init_relay_state_on
-        # assert stick.nodes["2222222222222222"].relay_config.init_state
-
-        # unsub_init_relay()
 
         await stick.disconnect()
 

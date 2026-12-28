@@ -1565,8 +1565,7 @@ class CircleRelayInitStateRequest(PlugwiseRequest):
     """Get or set initial relay state after power-up of Circle.
 
     Supported protocols : 2.6
-    Response message    : NodeAckResponse for set
-                        : CircleRelayInitStateResponse for get
+    Response message    : CircleRelayInitStateResponse or NodeAckResponse
     """
 
     _identifier = b"0138"  # PWCircleGetSetInitialRelaisStateRequestV2_6
