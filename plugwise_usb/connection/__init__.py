@@ -203,17 +203,15 @@ class StickController:
         """Pair Plus-device to Plugwise Stick.
 
         The pairing process should look like:
-        Repeat sending 0001 (& 000A) until 0002 response is receiced
-        0001 -> 0003, 000A -> 0011S, 0001 -> 0003, 000A - 0011S, 0001 -> 0002 & 0003, 000A - 0011S
-        After receiving 0002-response, start sending the first 0004-request:
-        0004 00001 -> 0061 & 0005, 0001 -> 0002, 000A -> 0011S
-        After receiving 0061 (NODE_REJOIN_ID), ~30 seconds later, send the 2nd 0004-request:
-        0004 0101 -> 0061 & 0005, 000A -> 0011, receiving a full StickInitResponse means the pairing was succesful.
-        Follow up requesting NodeInfo etc (0023, 0060)
+        - Repeat sending StickNetworkInfoRequest (0001), wait for responses, initially only StickNetworkInfoResponse (0003). Then send a StickInitRequest (000A), response is initially a StickInitShortResponse. 
+          Keep repeating unit a NodeSpecificResponse (0002) is receiced to a StickInitRequest.
+          Always send a StickInitRequest following the reception of a StickNetworkInfoResponse.
+        - Then, 5 seconds after the StickInitShortResponse, send the first CirclePlusConnectRequest with bitfield 0001. The responses will be a CirclePlusConnectResponse, the Node will send a NodeRejoinResponse.
+        - 15 seconds after receiving the CirclePlusConnectResponse, send a single StickNetworkInfoRequest. Wait for the NodeSpecificResponse and StickNetworkInfoResponse to arrive, then send a StickInitRequest, the answer should be a StickInitShortResponse.
+        - Next, 5 seconds after this last StickInitShortResponse, send the second CirclePlusConnectRequest now with bitfield set to 0101. The responses will be again NodeRejoinResponse and CirclePlusConnectResponse.
+        - 5 seconds after receiving the CirclePlusConnectResponse, send a single StickInitRequest. The response should now be the StickInitResponse indicating that the pairing has succeeded.
 
-        0001 - 0002 - 0003: StickNetworkInfoRequest - StickNetworkInfoResponse - NodeSpecificResponse
-        000A - 0011S/0011: StickInitRequest - StickInitShortResponse/StickInitResponse
-        0004 - 0005: CirclePlusConnectRequest - CirclePlusConnectResponse, the Plus-device will then send a NodeRejoinResponse (0061).
+        After this process has finished, a Node discovery can be executed.
         """
         _LOGGER.debug("Pair Plus-device with mac: %s", mac)
         if not validate_mac(mac):
