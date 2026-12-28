@@ -1454,10 +1454,10 @@ class TestStick:
             node_specific.seq_id = seq_id
             node_rejoin = pw_responses.NodeRejoinResponse()
             node_rejoin.seq_id = b"FFFD"
-            node_info_a = pw_responses.NodeInfoResponse()
+            node_info_a = pw_responses.PlugwiseResponse(b"0024")
             node_info_a.seq_id = seq_id
             node_info_a._mac = b"1111222233334444"
-            node_info_b = pw_responses.NodeInfoResponse()
+            node_info_b = pw_responses.PlugwiseResponse(b"0024")
             node_info_b.seq_id = seq_id
             node_info_b._mac = b"5555666677778888"
 
