@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from asyncio import Lock
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 import logging
 
-from ..api import NodeEvent, NodeFeature
+from ..api import NodeEvent, NodeFeature, NodeType
+from ..connection import StickController
 from ..constants import MAX_TIME_DRIFT
 from ..messages.requests import (
     CirclePlusAllowJoiningRequest,
@@ -34,15 +37,31 @@ FEATURES_CIRCLE_PLUS = (
 class PlugwiseCirclePlus(PlugwiseCircle):
     """Plugwise Circle+ node."""
 
+    def __init__(
+        self,
+        mac: str,
+        node_type: NodeType,
+        controller: StickController,
+        loaded_callback: Callable[[NodeEvent, str], Awaitable[None]],
+    ) -> None:
+        """Initialize the Circle+ node."""
+        super().__init__(mac, node_type, controller, loaded_callback)
+        self._load_lock = Lock()
+
     async def load(self) -> bool:
         """Load and activate Circle+ node features."""
+        async with self._load_lock:
+            return await self._load()
+
+    async def _load(self) -> bool:
+        """Load the node while holding the load lock."""
         if self._loaded:
             return True
+        cache_loaded = False
         if self._cache_enabled:
             _LOGGER.debug("Loading Circle+ node %s from cache", self._mac_in_str)
-            if await self._load_from_cache():
-                self._loaded = True
-        if not self._loaded:
+            cache_loaded = await self._load_from_cache()
+        if not cache_loaded:
             _LOGGER.debug("Retrieving info for Circle+ node %s", self._mac_in_str)
 
             # Check if node is online
@@ -58,10 +77,15 @@ class PlugwiseCirclePlus(PlugwiseCircle):
                 return False
 
         self._loaded = True
-
-        self._setup_protocol(CIRCLE_PLUS_FIRMWARE_SUPPORT, FEATURES_CIRCLE_PLUS)
-        if not await self.initialize():
-            return False
+        initialized = False
+        try:
+            self._setup_protocol(CIRCLE_PLUS_FIRMWARE_SUPPORT, FEATURES_CIRCLE_PLUS)
+            initialized = await self.initialize()
+            if not initialized:
+                return False
+        finally:
+            if not initialized:
+                self._loaded = False
 
         await self._loaded_callback(NodeEvent.LOADED, self.mac)
         return True

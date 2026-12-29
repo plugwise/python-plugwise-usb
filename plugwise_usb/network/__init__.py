@@ -321,8 +321,8 @@ class StickNetwork:
         """Discover the Zigbee network coordinator (Circle+/Stealth+)."""
         if self._controller.mac_coordinator is None:
             raise NodeError("Unknown mac address for network coordinator.")
-        if load and await self._load_node(self._controller.mac_coordinator):
-            return True
+        if load and self._controller.mac_coordinator in self._nodes:
+            return await self._load_node(self._controller.mac_coordinator)
 
         # Validate the network controller is online
         # try to ping first and raise error at stick timeout
@@ -460,10 +460,9 @@ class StickNetwork:
         """Load node."""
         if self._nodes.get(mac) is None:
             return False
-        if self._nodes[mac].is_loaded:
-            return True
-        await self._nodes[mac].load()
-        await self._notify_node_event_subscribers(NodeEvent.LOADED, mac)
+        result = await self._nodes[mac].load()
+        if result is False or not self._nodes[mac].is_loaded:
+            return False
         return True
 
     async def _load_stragglers(self) -> None:
@@ -480,17 +479,13 @@ class StickNetwork:
                 "_load_discovered_nodes | mac=%s | loaded=%s", mac, node.is_loaded
             )
 
-        nodes_not_loaded = tuple(
-            mac for mac, node in self._nodes.items() if not node.is_loaded
-        )
-        _LOGGER.debug("_load_discovered_nodes | nodes_not_loaded=%s", nodes_not_loaded)
-        load_result = await gather(*[self._load_node(mac) for mac in nodes_not_loaded])
+        nodes_to_load = tuple(self._nodes)
+        _LOGGER.debug("_load_discovered_nodes | nodes_to_load=%s", nodes_to_load)
+        load_result = await gather(*[self._load_node(mac) for mac in nodes_to_load])
         _LOGGER.debug("_load_discovered_nodes | load_result=%s", load_result)
         result_index = 0
-        for mac in nodes_not_loaded:
-            if load_result[result_index]:
-                await self._notify_node_event_subscribers(NodeEvent.LOADED, mac)
-            else:
+        for mac in nodes_to_load:
+            if not load_result[result_index]:
                 _LOGGER.debug(
                     "_load_discovered_nodes | Load request for %s failed", mac
                 )
@@ -525,14 +520,20 @@ class StickNetwork:
             self._discover_stragglers_task = create_task(self._discover_stragglers())
 
     async def discover_nodes(self, load: bool = True) -> bool:
-        """Discover nodes."""
-        if not await self.discover_network_coordinator(load=load):
+        """Start discovery and report whether currently discovered nodes loaded.
+
+        Failed loads are retried in the background. Registry scanning also
+        continues in the background.
+        """
+        if not await self.discover_network_coordinator(load=False):
             _LOGGER.warning(
                 "Cannot discover network nodes because coordinator discovery failed"
             )
             return False
         if not self._is_running:
             await self.start(load=load)
+        if load:
+            return await self._load_discovered_nodes()
         return True
 
     async def stop(self) -> None:

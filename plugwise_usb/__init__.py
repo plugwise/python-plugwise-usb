@@ -334,7 +334,7 @@ class Stick:
     @raise_not_connected
     @raise_not_initialized
     async def discover_nodes(self, load: bool = False) -> bool:
-        """Discover all nodes."""
+        """Start discovery and report the current discovery and load result."""
         if self._network is None:
             raise NOT_INITIALIZED_STICK_ERROR
         return await self._network.discover_nodes(load=load)
