@@ -27,6 +27,14 @@ class MotionSensitivity(IntEnum):
     OFF = 255
 
 
+class RelayInitState(IntEnum):
+    """Relay state after power-up."""
+
+    OFF = 0
+    ON = 1
+    LAST_KNOWN = 2
+
+
 class NodeEvent(Enum):
     """Plugwise Node events for callback subscription."""
 
@@ -187,11 +195,11 @@ class RelayConfig:
     Description: Configuration settings for relay.
 
     Attributes:
-        init_state: bool | None: Configured state at which the relay must be at initial power-up of device.
+        init_state: RelayInitState | None: Configured state at which the relay must be at initial power-up of device.
 
     """
 
-    init_state: bool | None = None
+    init_state: RelayInitState | None = None
 
 
 @dataclass(frozen=True)

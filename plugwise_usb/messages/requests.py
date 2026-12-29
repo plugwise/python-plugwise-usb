@@ -1582,9 +1582,12 @@ class CircleRelayInitStateRequest(PlugwiseRequest):
         """Initialize CircleRelayInitStateRequest message object."""
         super().__init__(send_fn, mac)
         self.priority = Priority.LOW
-        self.set_or_get = Int(1 if configure else 0, length=2)
+        # The protocol parameter is IS_GET: GET -> 01, SET -> 00.
+        self.set_or_get = Int(0 if configure else 1, length=2)
         self.relay = Int(1 if relay_state else 0, length=2)
-        self._args += [self.set_or_get, self.relay]
+        self._args = [self.set_or_get]
+        if configure:
+            self._args.append(self.relay)
 
     async def send(self) -> CircleRelayInitStateResponse | NodeAckResponse | None:
         """Send request."""

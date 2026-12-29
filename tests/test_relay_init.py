@@ -6,9 +6,10 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from plugwise_usb.api import NodeEvent, NodeType, RelayConfig
+from plugwise_usb.api import NodeEvent, NodeType, RelayConfig, RelayInitState
+from plugwise_usb.constants import MESSAGE_FOOTER, MESSAGE_HEADER
 from plugwise_usb.exceptions import NodeError
-from plugwise_usb.messages.requests import PlugwiseRequest
+from plugwise_usb.messages.requests import CircleRelayInitStateRequest, PlugwiseRequest
 from plugwise_usb.messages.responses import (
     CircleRelayInitStateResponse,
     NodeAckResponse,
@@ -55,11 +56,13 @@ def _make_node(controller: Any) -> PlugwiseCircle:
     return node
 
 
-def _state_response(is_set: bool, state: int) -> CircleRelayInitStateResponse:
+def _state_response(state: int) -> CircleRelayInitStateResponse:
     response = CircleRelayInitStateResponse()
-    response.is_get.deserialize(b"01" if is_set else b"00")
     response.relay.deserialize(f"{state:02X}".encode())
     return response
+
+
+@pytest.mark.asyncio
 
 
 def _ack_response(ack_type: NodeAckResponseType) -> NodeAckResponse:
@@ -68,27 +71,62 @@ def _ack_response(ack_type: NodeAckResponseType) -> NodeAckResponse:
     return response
 
 
+def test_relay_init_response_deserialization() -> None:
+    """Deserialize the 16-byte MAC plus 2-byte relay state payload once."""
+    response = CircleRelayInitStateResponse()
+    body = b"0139" + b"1234" + MAC.encode() + b"02"
+    serialized = (
+        MESSAGE_HEADER
+        + body
+        + response.calculate_checksum(body)
+        + MESSAGE_FOOTER
+    )
+
+    response.deserialize(serialized)
+
+    assert response.mac == MAC.encode()
+    assert response.relay.value == RelayInitState.LAST_KNOWN
+    assert len(response) == 18
+
+
+@pytest.mark.parametrize(
+    ("configure", "relay_state", "expected"),
+    [
+        (False, False, b"0138" + MAC.encode() + b"01"),
+        (True, False, b"0138" + MAC.encode() + b"0000"),
+        (True, True, b"0138" + MAC.encode() + b"0001"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_relay_init_request_payload(
+    configure: bool, relay_state: bool, expected: bytes
+) -> None:
+    """Serialize GET and SET using the protocol's IS_GET boolean."""
+    request = CircleRelayInitStateRequest(
+        None, MAC.encode(), configure, relay_state
+    )
+
+    assert request.serialize()[4:-6] == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("is_set", "state", "expected"),
+    ("state", "expected"),
     [
-        (False, 1, True),
-        (True, 1, None),
-        (False, 2, None),
+        (0, RelayInitState.OFF),
+        (1, RelayInitState.ON),
+        (2, RelayInitState.LAST_KNOWN),
     ],
 )
 async def test_relay_init_get_validates_response(
-    is_set: bool, state: int, expected: bool | None
+    state: int, expected: RelayInitState
 ) -> None:
     """Accept only valid GET responses and preserve prior state otherwise."""
-    node = _make_node(ResponseController([_state_response(is_set, state)]))
-    node._relay_config = RelayConfig(init_state=True)
+    node = _make_node(ResponseController([_state_response(state)]))
+    node._relay_config = RelayConfig(init_state=RelayInitState.ON)
 
     assert await node._relay_init_get() is expected
-    if expected is None:
-        assert node._relay_config.init_state is True
-    else:
-        assert node._relay_config.init_state is expected
+    assert node._relay_config.init_state is expected
 
 
 @pytest.mark.asyncio
@@ -150,13 +188,15 @@ async def test_set_relay_init_accepts_supported_success_responses(
     """Handle either the state response or the generic ACK for a successful set."""
     response: PlugwiseResponse
     if use_state_response:
-        response = _state_response(is_set=True, state=int(state))
+        response = _state_response(state=int(state))
     else:
         response = _ack_response(NodeAckResponseType.DEFAULT_ACK)
     node = _make_node(ResponseController([response]))
 
     assert await node.set_relay_init(state) is state
-    assert node.relay_config.init_state is state
+    assert node.relay_config.init_state == (
+        RelayInitState.ON if state else RelayInitState.OFF
+    )
 
 
 @pytest.mark.asyncio
@@ -180,10 +220,10 @@ async def test_set_relay_init_raises_on_failure_without_returning_stale_state(
 
 @pytest.mark.asyncio
 async def test_set_relay_init_rejects_response_for_get_operation() -> None:
-    """Reject a GET response when the request was configuring the setting."""
-    node = _make_node(ResponseController([_state_response(is_set=False, state=1)]))
+    """Reject a response that does not match the requested state."""
+    node = _make_node(ResponseController([_state_response(state=0)]))
 
-    with pytest.raises(NodeError, match="expected set"):
+    with pytest.raises(NodeError, match="requested True"):
         await node.set_relay_init(True)
 
 

@@ -483,29 +483,26 @@ RESPONSE_MESSAGES = {
         + b"4EB28FD5"  # fw_ver
         + b"09",  # node_type (Stealth - Legrand)
     ),
-    b"\x05\x05\x03\x03013822222222222222220000265D\r\n": (
+    b"\x05\x05\x03\x030138222222222222222201E56A\r\n": (
         "Get Node relay init state for 2222222222222222",
         b"000000C1",  # Success ack
         b"0139"  # msg_id
         + b"2222222222222222"  # mac
-        + b"00"  # is_get
-        + b"01",  # relay config
+        + b"01",  # relay config: On
     ),
-    b"\x05\x05\x03\x03013822222222222222220100116D\r\n": (
+    b"\x05\x05\x03\x03013822222222222222220000116D\r\n": (
         "Set Node relay init state off for 2222222222222222",
         b"000000C1",  # Success ack
         b"0139"  # msg_id
         + b"2222222222222222"  # mac
-        + b"01"  # is_get
-        + b"00",  # relay config
+        + b"00",  # relay config: Off
     ),
-    b"\x05\x05\x03\x03013822222222222222220101014C\r\n": (
+    b"\x05\x05\x03\x03013822222222222222220001014C\r\n": (
         "Set Node relay init state on for 2222222222222222",
         b"000000C1",  # Success ack
         b"0139"  # msg_id
         + b"2222222222222222"  # mac
-        + b"01"  # is_get
-        + b"01",  # relay config
+        + b"01",  # relay config: On
     ),
     b"\x05\x05\x03\x0300233333333333333333F95E\r\n": (
         "Node info for 3333333333333333",
@@ -583,13 +580,12 @@ RESPONSE_MESSAGES = {
         + b"00000000"  # off_tot
         + b"3CC3A53F",  # off_noise
     ),
-    b"\x05\x05\x03\x03013844444444444444440000265D\r\n": (
+    b"\x05\x05\x03\x0301384444444444444444013250\r\n": (
         "Get Node relay init state for 4444444444444444",
         b"000000C1",  # Success ack
         b"0139"  # msg_id
         + b"4444444444444444"  # mac
-        + b"00"  # is_get
-        + b"01",  # relay config
+        + b"01",  # relay config: On
     ),
     b"\x05\x05\x03\x0300290098765432101234BC36\r\n": (
         "Realtime clock for 0098765432101234",

@@ -990,9 +990,8 @@ class CircleRelayInitStateResponse(PlugwiseResponse):
     def __init__(self) -> None:
         """Initialize CircleRelayInitStateResponse message object."""
         super().__init__(b"0139")
-        self.is_get = Int(0, length=2)
         self.relay = Int(0, length=2)
-        self._params += [self.is_get, self.relay]
+        self._params += [self.relay]
 
 
 def get_message_object(  # noqa: C901 PLR0911 PLR0912
