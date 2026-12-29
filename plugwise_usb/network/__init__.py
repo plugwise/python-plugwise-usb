@@ -526,7 +526,11 @@ class StickNetwork:
 
     async def discover_nodes(self, load: bool = True) -> bool:
         """Discover nodes."""
-        await self.discover_network_coordinator(load=load)
+        if not await self.discover_network_coordinator(load=load):
+            _LOGGER.warning(
+                "Cannot discover network nodes because coordinator discovery failed"
+            )
+            return False
         if not self._is_running:
             await self.start(load=load)
         return True

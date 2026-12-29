@@ -320,19 +320,24 @@ class Stick:
 
     @raise_not_connected
     @raise_not_initialized
-    async def discover_coordinator(self, load: bool = False) -> None:
+    async def discover_coordinator(self, load: bool = False) -> bool:
         """Discover the network coordinator."""
         if self._network is None:
             raise NOT_INITIALIZED_STICK_ERROR
-        await self._network.discover_network_coordinator(load=load)
+        discovered = await self._network.discover_network_coordinator(load=load)
+        if not discovered:
+            _LOGGER.warning(
+                "Failed to discover network coordinator %s", self.mac_coordinator
+            )
+        return discovered
 
     @raise_not_connected
     @raise_not_initialized
-    async def discover_nodes(self, load: bool = False) -> None:
+    async def discover_nodes(self, load: bool = False) -> bool:
         """Discover all nodes."""
         if self._network is None:
             raise NOT_INITIALIZED_STICK_ERROR
-        await self._network.discover_nodes(load=load)
+        return await self._network.discover_nodes(load=load)
 
     @raise_not_connected
     @raise_not_initialized
