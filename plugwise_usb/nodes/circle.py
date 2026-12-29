@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import wraps
 import logging
-from math import ceil
+from math import ceil, isfinite
 import random
 from typing import Any, Final, TypeVar, cast
 
@@ -272,12 +272,17 @@ class PlugwiseCircle(PlugwiseBaseNode):
             await self._available_update_state(False)
             return False
         await self._available_update_state(True, calibration_response.timestamp)
-        await self._calibration_update_state(
+        if not await self._calibration_update_state(
             calibration_response.gain_a,
             calibration_response.gain_b,
             calibration_response.off_noise,
             calibration_response.off_tot,
-        )
+        ):
+            _LOGGER.warning(
+                "Received invalid energy calibration information for %s",
+                self.name,
+            )
+            return False
         _LOGGER.debug(
             "Updating energy calibration for %s succeeded",
             self._mac_in_str,
@@ -290,14 +295,20 @@ class PlugwiseCircle(PlugwiseBaseNode):
         cal_gain_b: float | None = None
         cal_noise: float | None = None
         cal_tot: float | None = None
-        if (gain_a := self._get_cache(CACHE_CALIBRATION_GAIN_A)) is not None:
-            cal_gain_a = float(gain_a)
-        if (gain_b := self._get_cache(CACHE_CALIBRATION_GAIN_B)) is not None:
-            cal_gain_b = float(gain_b)
-        if (noise := self._get_cache(CACHE_CALIBRATION_NOISE)) is not None:
-            cal_noise = float(noise)
-        if (tot := self._get_cache(CACHE_CALIBRATION_TOT)) is not None:
-            cal_tot = float(tot)
+        try:
+            if (gain_a := self._get_cache(CACHE_CALIBRATION_GAIN_A)) is not None:
+                cal_gain_a = float(gain_a)
+            if (gain_b := self._get_cache(CACHE_CALIBRATION_GAIN_B)) is not None:
+                cal_gain_b = float(gain_b)
+            if (noise := self._get_cache(CACHE_CALIBRATION_NOISE)) is not None:
+                cal_noise = float(noise)
+            if (tot := self._get_cache(CACHE_CALIBRATION_TOT)) is not None:
+                cal_tot = float(tot)
+        except ValueError:
+            _LOGGER.warning(
+                "Invalid energy calibration value in cache for %s", self.name
+            )
+            return False
 
         # Restore calibration
         result = await self._calibration_update_state(
@@ -328,6 +339,8 @@ class PlugwiseCircle(PlugwiseBaseNode):
     ) -> bool:
         """Process new energy calibration settings. Returns True if successful."""
         if gain_a is None or gain_b is None or off_noise is None or off_tot is None:
+            return False
+        if not all(isfinite(value) for value in (gain_a, gain_b, off_noise, off_tot)):
             return False
         self._calibration = EnergyCalibration(
             gain_a=gain_a, gain_b=gain_b, off_noise=off_noise, off_tot=off_tot
@@ -1326,9 +1339,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
             return True
         return False
 
-    async def _relay_init_update_state(
-        self, state: bool | RelayInitState
-    ) -> None:
+    async def _relay_init_update_state(self, state: bool | RelayInitState) -> None:
         """Process relay init state update."""
         relay_state = (
             RelayInitState.ON
@@ -1357,9 +1368,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
             if self._relay_config.init_state != RelayInitState.LAST_KNOWN:
                 state_update = True
         if state_update:
-            self._relay_config = replace(
-                self._relay_config, init_state=relay_state
-            )
+            self._relay_config = replace(self._relay_config, init_state=relay_state)
             await self.publish_feature_update_to_subscribers(
                 NodeFeature.RELAY_INIT, self._relay_config
             )
