@@ -63,8 +63,6 @@ def _state_response(state: int) -> CircleRelayInitStateResponse:
 
 
 @pytest.mark.asyncio
-
-
 def _ack_response(ack_type: NodeAckResponseType) -> NodeAckResponse:
     response = NodeAckResponse()
     response._node_ack_type.deserialize(ack_type.value)
@@ -76,10 +74,7 @@ def test_relay_init_response_deserialization() -> None:
     response = CircleRelayInitStateResponse()
     body = b"0139" + b"1234" + MAC.encode() + b"02"
     serialized = (
-        MESSAGE_HEADER
-        + body
-        + response.calculate_checksum(body)
-        + MESSAGE_FOOTER
+        MESSAGE_HEADER + body + response.calculate_checksum(body) + MESSAGE_FOOTER
     )
 
     response.deserialize(serialized)
@@ -102,9 +97,7 @@ async def test_relay_init_request_payload(
     configure: bool, relay_state: bool, expected: bytes
 ) -> None:
     """Serialize GET and SET using the protocol's IS_GET boolean."""
-    request = CircleRelayInitStateRequest(
-        None, MAC.encode(), configure, relay_state
-    )
+    request = CircleRelayInitStateRequest(None, MAC.encode(), configure, relay_state)
 
     assert request.serialize()[4:-6] == expected
 

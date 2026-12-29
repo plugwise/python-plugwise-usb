@@ -15,6 +15,7 @@ from .pulses import PulseCollection, PulseLogRecord
 
 _LOGGER = logging.getLogger(__name__)
 
+
 class EnergyType(Enum):
     """Energy collection types."""
 
@@ -247,7 +248,7 @@ class EnergyCounter:
             "Energy calc inputs | pulses: %s | calibration: %s",
             self._pulses,
             self._calibration,
-            )
+        )
         if self._pulses is None or self._calibration is None:
             return None
 

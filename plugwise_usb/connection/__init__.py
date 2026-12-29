@@ -285,9 +285,10 @@ class StickController:
         return node_specific_future, unsubscribe_node_specific
 
     async def _initialize_plus_pairing(self) -> None:
-        node_specific_future, unsubscribe = (
-            await self._subscribe_to_node_specific_response()
-        )
+        (
+            node_specific_future,
+            unsubscribe,
+        ) = await self._subscribe_to_node_specific_response()
         try:
             short_init_response = None
             loop = asyncio.get_running_loop()
@@ -357,9 +358,10 @@ class StickController:
             unsubscribe()
 
     async def _refresh_plus_pairing(self) -> None:
-        node_specific_future, unsubscribe = (
-            await self._subscribe_to_node_specific_response()
-        )
+        (
+            node_specific_future,
+            unsubscribe,
+        ) = await self._subscribe_to_node_specific_response()
         try:
             _LOGGER.debug(
                 "Pairing refreshing network information after first "
@@ -387,9 +389,7 @@ class StickController:
                     "after network refresh"
                 ) from exc
             try:
-                _LOGGER.debug(
-                    "Pairing sending StickInitRequest after network refresh"
-                )
+                _LOGGER.debug("Pairing sending StickInitRequest after network refresh")
                 init_request = StickInitRequest(self.send)
                 await init_request.send()
             except MessageError as exc:
@@ -405,9 +405,7 @@ class StickController:
             special_id.decode(UTF8),
         )
         try:
-            request = CirclePlusConnectRequest(
-                self.send, bytes(mac, UTF8), special_id
-            )
+            request = CirclePlusConnectRequest(self.send, bytes(mac, UTF8), special_id)
             response = await request.send()
         except MessageError as exc:
             raise NodeError(f"Pairing failed: {exc}") from exc

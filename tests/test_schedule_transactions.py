@@ -66,8 +66,8 @@ class ScheduleWire:
         self.serial.inject_message(b"0000" + code + request.mac, request.seq_id)
 
 
-@pytest_asyncio.fixture(loop_scope="function")
-async def wire(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ScheduleWire]:
+@pytest_asyncio.fixture(name="wire", loop_scope="function")
+async def schedule_wire(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ScheduleWire]:
     """Observe schedule requests after the sender has established subscriptions."""
     wire = ScheduleWire()
     monkeypatch.setattr(

@@ -1450,9 +1450,7 @@ class TestStick:
     @pytest.mark.asyncio
     async def test_creating_request_messages(self) -> None:
         """Test create request message."""
-        node_network_info_request = pw_requests.StickNetworkInfoRequest(
-            self.dummy_fn
-        )
+        node_network_info_request = pw_requests.StickNetworkInfoRequest(self.dummy_fn)
         assert node_network_info_request.serialize() == b"\x05\x05\x03\x030001CAAB\r\n"
         circle_plus_connect_request = pw_requests.CirclePlusConnectRequest(
             self.dummy_fn, b"1111222233334444"
@@ -1873,7 +1871,9 @@ class TestStick:
         node._initialized = True
         node._set_cache("firmware", "2024-1-1-0-0-0")
         await node._node_cache.initialize_cache()
-        monkeypatch.setattr(node, "_energy_log_records_save_to_cache", save_energy_cache)
+        monkeypatch.setattr(
+            node, "_energy_log_records_save_to_cache", save_energy_cache
+        )
 
         await node.unload()
 

@@ -455,9 +455,7 @@ class TestStick:
 
             async def send(self) -> Any:
                 if len(sent_at) > 1 and not node_specific_future.done():
-                    node_specific_future.set_result(
-                        pw_responses.NodeSpecificResponse()
-                    )
+                    node_specific_future.set_result(pw_responses.NodeSpecificResponse())
                 return pw_responses.StickInitShortResponse()
 
         monkeypatch.setattr(
@@ -521,7 +519,11 @@ class TestStick:
                 init_requests += 1
                 return pw_responses.StickInitShortResponse()
 
-        monkeypatch.setattr(controller, "_subscribe_to_node_specific_response", subscribe_to_node_specific_response)
+        monkeypatch.setattr(
+            controller,
+            "_subscribe_to_node_specific_response",
+            subscribe_to_node_specific_response,
+        )
         monkeypatch.setattr(pw_connection, "NODE_TIME_OUT", 0.001)
         monkeypatch.setattr(
             pw_connection,
