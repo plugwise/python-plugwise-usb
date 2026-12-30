@@ -145,7 +145,7 @@ class PlugwiseCirclePlus(PlugwiseCircle):
             self._send, self._mac_in_bytes, datetime.now(tz=UTC)
         )
         if (node_response := await set_request.send()) is not None:
-            return node_response.ack_id == NodeResponseType.CLOCK_ACCEPTED
+            return node_response.ack_id == NodeResponseType.REAL_TIME_CLOCK_ACCEPTED
         _LOGGER.warning("Failed to sync the clock of %s", self.name)
         return False
 

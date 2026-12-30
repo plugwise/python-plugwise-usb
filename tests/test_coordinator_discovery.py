@@ -1,7 +1,7 @@
 """Tests for coordinator discovery results."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from math import nan
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,10 +11,11 @@ from unittest.mock import AsyncMock, Mock
 from plugwise_usb import Stick
 from plugwise_usb.api import NodeEvent, NodeType
 from plugwise_usb.exceptions import StickError
+from plugwise_usb.messages.responses import NodeResponse
 import plugwise_usb.network as network_module
 from plugwise_usb.network import StickNetwork
 import plugwise_usb.network.registry as registry_module
-from plugwise_usb.nodes import circle
+from plugwise_usb.nodes import circle, circle_plus
 from plugwise_usb.nodes.circle_plus import PlugwiseCirclePlus
 import pytest
 
@@ -224,6 +225,43 @@ async def test_network_discover_nodes_stops_on_coordinator_failure(
     assert not await network.discover_nodes()
     discover_coordinator.assert_awaited_once_with(load=False)
     start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ack_id", "expected"), [(b"00DF", True), (b"00D7", False), (None, False)]
+)
+async def test_circle_plus_clock_sync_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch, ack_id: bytes | None, expected: bool
+) -> None:
+    """Only the real-time clock acknowledgement confirms a correction."""
+    controller = SimpleNamespace(
+        send=AsyncMock(
+            return_value=Mock(spec=NodeResponse, ack_id=ack_id)
+            if ack_id is not None
+            else None
+        ),
+        subscribe_to_messages=AsyncMock(),
+    )
+    node = PlugwiseCirclePlus(MAC, NodeType.CIRCLE_PLUS, controller, AsyncMock())
+    old_date = (datetime.now(UTC) - timedelta(days=1)).date()
+    get_clock = AsyncMock(
+        return_value=SimpleNamespace(
+            date=SimpleNamespace(value=old_date), timestamp=datetime.now(UTC)
+        )
+    )
+    monkeypatch.setattr(
+        circle_plus,
+        "CirclePlusRealTimeClockGetRequest",
+        Mock(return_value=SimpleNamespace(send=get_clock)),
+    )
+    monkeypatch.setattr(node, "_available_update_state", AsyncMock())
+
+    assert await node.clock_synchronize() is expected
+    get_clock.assert_awaited_once()
+    request = controller.send.await_args.args[0]
+    assert request.identifier == b"0028"
+    assert request.mac == MAC.encode()
 
 
 @pytest.mark.asyncio
