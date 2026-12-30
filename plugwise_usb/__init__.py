@@ -308,6 +308,8 @@ class Stick:
                     self.mac_coordinator,
                 )
                 return False
+            if not await self._controller.set_plus_device_clock(mac):
+                _LOGGER.warning("Failed to set the internal clock of %s", mac)
             if not await self.discover_nodes(load=True):
                 _LOGGER.warning(
                     "Pairing of Plus-device %s succeeded, but discovery or initial "

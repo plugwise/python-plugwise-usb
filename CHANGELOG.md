@@ -3,6 +3,7 @@
 ## Ongoing
 
 - PR [405](https://github.com/plugwise/python-plugwise-usb/pull/405): Try adding plus-device pairing (untested!!)
+- Plus-device pairing: retry up to 5 times until the Stick reports the Plus-device, and set the internal clock of the paired Plus-device
 
 ## v0.48.0 - 2026-12-05
 

@@ -50,6 +50,7 @@ async def test_pair_starts_discovery_after_initially_offline_stick(
 
     controller.initialize_stick.side_effect = initialize
     controller.pair_plus_device = AsyncMock(side_effect=pair)
+    controller.set_plus_device_clock = AsyncMock(return_value=False)
     stick = Stick(cache_enabled=True)
     stick._controller = controller
     stick.cache_folder = str(tmp_path / "cache")
@@ -94,6 +95,7 @@ async def test_pair_starts_discovery_after_initially_offline_stick(
     monkeypatch.setattr(StickNetwork, "_subscribe_to_node_events", AsyncMock())
 
     assert await stick.plus_pair_request(MAC)
+    controller.set_plus_device_clock.assert_awaited_once_with(MAC)
     assert stick.mac_coordinator == MAC
     assert controller.initialize_stick.await_count == 2
     assert stick.network_discovered
@@ -123,6 +125,7 @@ async def test_pair_reports_failure_before_or_after_pairing(
         mac_coordinator=None,
         initialize_stick=AsyncMock(),
         pair_plus_device=AsyncMock(return_value=failure != "pair"),
+        set_plus_device_clock=AsyncMock(return_value=True),
         send=AsyncMock(),
     )
 
@@ -159,6 +162,7 @@ async def test_pair_logs_and_propagates_discovery_error(
         mac_coordinator=MAC,
         initialize_stick=AsyncMock(),
         pair_plus_device=AsyncMock(return_value=True),
+        set_plus_device_clock=AsyncMock(return_value=True),
         send=AsyncMock(),
     )
     stick = Stick(cache_enabled=False)

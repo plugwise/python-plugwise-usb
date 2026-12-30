@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable, Coroutine
+import datetime as dt
 import importlib
 import logging
 import random
@@ -96,6 +97,11 @@ RESPONSE_MESSAGES = {
 }
 
 PARTLY_RESPONSE_MESSAGES = {
+    b"\x05\x05\x03\x0300160098765432101234": (
+        "Clock set of paired plus-device",
+        b"000000C1",  # Success ack
+        b"0000" + b"00D7" + b"0098765432101234",  # msg_id, ClockAccepted, mac
+    ),
     b"\x05\x05\x03\x0300161111111111111111": (
         "Clock set 1111111111111111",
         b"000000C1",  # Success ack
@@ -407,65 +413,83 @@ class TestStick:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("elapsed", "first_info_response", "expected_wait"),
+        ("rounds", "succeeds"),
         [
-            (15.0, False, 20.0),
-            (10.0, True, 25.0),
-            (36.0, True, None),
+            (["0203"], True),
+            (["03", "03", "0203"], True),
+            (["0302", "0203"], True),
+            (["stale", "0203"], True),
+            (["02", "0203"], True),
+            (["none", "0203"], True),
+            (["full", "0203"], True),
+            (["03"] * 4 + ["0203"], True),
+            (["03"] * 5, False),
         ],
     )
-    async def test_pair_plus_retry_interval(
+    async def test_pair_plus_initialization_attempts(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        elapsed: float,
-        first_info_response: bool,
-        expected_wait: float | None,
+        rounds: list[str],
+        succeeds: bool,
     ) -> None:
-        """Space network-info retries from the previous transport send."""
+        """Require 0002 before the matching 0003 in the same attempt."""
         controller = pw_connection.StickController()
         loop = asyncio.get_running_loop()
-        node_specific_future: asyncio.Future[Any] = loop.create_future()
         sleep_durations: list[float] = []
-        sent_at: list[float] = []
+        events: list[str] = []
+        listeners: list[Callable[[Any], Coroutine[Any, Any, bool]]] = []
+        unsubscribed: list[bool] = []
 
-        async def subscribe_to_node_specific_response() -> tuple[
-            asyncio.Future[Any], Callable[[], None]
-        ]:
-            return node_specific_future, lambda: None
+        async def subscribe(
+            callback: Callable[[Any], Coroutine[Any, Any, bool]],
+            **_kwargs: Any,
+        ) -> Callable[[], None]:
+            listeners.append(callback)
+            unsubscribed.append(False)
+            index = len(unsubscribed) - 1
+
+            def unsubscribe() -> None:
+                unsubscribed[index] = True
+
+            return unsubscribe
 
         async def record_sleep(delay: float) -> None:
             sleep_durations.append(delay)
 
         class StubNetworkInfoRequest:
             def __init__(self, _: Any) -> None:
-                self.attempt = len(sent_at)
                 self.last_sent_at: float | None = None
+                self.seq_id = f"{len(listeners) + 1:04X}".encode()
 
-            async def send(self) -> Any:
-                now = loop.time()
-                self.last_sent_at = now - (elapsed if self.attempt == 0 else 0)
-                sent_at.append(self.last_sent_at)
-                if self.attempt == 0 and not first_info_response:
-                    return None
-                return pw_responses.StickNetworkInfoResponse()
+            async def send_pairing(self) -> Any:
+                events.append("0001")
+                self.last_sent_at = loop.time()
+                scenario = rounds[events.count("0001") - 1]
+                if scenario in ("03", "0203", "0302", "stale", "full"):
+                    response = pw_responses.NodeSpecificResponse()
+                    response.seq_id = b"FFFF" if scenario == "stale" else self.seq_id
+                    events.append("0003")
+                    await listeners[-1](response)
+                if scenario in ("0203", "02", "stale", "full"):
+                    return pw_responses.StickNetworkInfoResponse()
+                if scenario != "none":
+                    return pw_responses.NodeSpecificResponse()
+                return None
 
         class StubStickInitRequest:
             def __init__(self, _: Any) -> None:
                 pass
 
             async def send(self) -> Any:
-                if len(sent_at) > 1 and not node_specific_future.done():
-                    node_specific_future.set_result(pw_responses.NodeSpecificResponse())
+                events.append("000A")
+                if rounds[events.count("000A") - 1] == "full":
+                    return pw_responses.StickInitResponse()
                 return pw_responses.StickInitShortResponse()
 
-        monkeypatch.setattr(
-            controller,
-            "_subscribe_to_node_specific_response",
-            subscribe_to_node_specific_response,
-        )
+        monkeypatch.setattr(controller, "subscribe_to_messages", subscribe)
         monkeypatch.setattr(
             pw_connection,
-            "StickNetworkInfoRequest",
+            "StickNetworkInfoPairingRequest",
             StubNetworkInfoRequest,
         )
         monkeypatch.setattr(
@@ -473,14 +497,60 @@ class TestStick:
             "StickInitRequest",
             StubStickInitRequest,
         )
+        monkeypatch.setattr(pw_connection, "NODE_TIME_OUT", 0.001)
         monkeypatch.setattr(pw_connection.asyncio, "sleep", record_sleep)
 
-        await controller._initialize_plus_pairing()
-
-        if expected_wait is None:
-            assert not sleep_durations
+        if not succeeds:
+            with pytest.raises(
+                pw_exceptions.NodeError,
+                match="StickNetworkInfoResponse before NodeSpecificResponse",
+            ):
+                await controller._initialize_plus_pairing()
         else:
-            assert sleep_durations == pytest.approx([expected_wait], abs=0.01)
+            await controller._initialize_plus_pairing()
+
+        assert events.count("0001") == len(rounds)
+        assert events.count("000A") == len(rounds)
+        assert sleep_durations == pytest.approx([35.0] * (len(rounds) - 1), abs=0.1)
+        assert all(unsubscribed)
+        for index, event in enumerate(events):
+            if event == "000A":
+                assert events[index - 1] in ("0001", "0003")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("ack_id", "expected"),
+        [(b"00D7", True), (b"00E7", False), (None, False)],
+    )
+    async def test_set_plus_device_clock(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        ack_id: bytes | None,
+        expected: bool,
+    ) -> None:
+        """Send the clock as Source does and check the acknowledgement."""
+        controller = pw_connection.StickController()
+        response = None
+        if ack_id is not None:
+            response = pw_responses.NodeResponse()
+            response._ack_id = ack_id  # noqa: SLF001
+        requests: list[bytes] = []
+
+        async def send(request: Any, _suppress: bool = False) -> Any:
+            requests.append(request.serialize())
+            return response
+
+        class FixedDatetime(dt.datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> dt.datetime:
+                return dt.datetime(2026, 12, 30, 9, 9, 21, tzinfo=tz)
+
+        monkeypatch.setattr(pw_connection, "datetime", FixedDatetime)
+        monkeypatch.setattr(controller, "send", send)
+
+        assert await controller.set_plus_device_clock("000D6F0000138B3F") is expected
+        # Frame as captured from Plugwise Source
+        assert b"0016000D6F0000138B3F1A0CA545FFFFFFFF090915034157" in requests[0]
 
     @pytest.mark.asyncio
     async def test_pair_plus_refresh_requires_node_specific_response(
@@ -546,10 +616,14 @@ class TestStick:
         assert unsubscribed
 
     @pytest.mark.asyncio
-    async def test_pair_plus(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("out_of_order_info", [False, True])
+    async def test_pair_plus(  # noqa: PLR0915
+        self, monkeypatch: pytest.MonkeyPatch, out_of_order_info: bool
+    ) -> None:
         """Test pairing a plus-device."""
         mock_serial = MockSerial(None)
         monkeypatch.setattr(pw_connection, "PAIR_PLUS_REJOIN_DELAY", 0)
+        monkeypatch.setattr(pw_connection, "PAIR_PLUS_NETWORK_INFO_DELAY", 0)
         monkeypatch.setattr(
             pw_connection_manager,
             "create_serial_connection",
@@ -562,34 +636,66 @@ class TestStick:
         assert await stick.initialize()
         assert stick._network is not None
 
-        original_send = pw_requests.StickNetworkInfoRequest.send
+        assert mock_serial._transport is not None
+        transport = mock_serial._transport
+        original_write = transport.write
         network_info_requests = 0
+        init_requests = 0
+        pairing_requests: list[bytes] = []
+        loop = asyncio.get_running_loop()
 
-        async def send_network_info_with_node_specific(
-            request: Any,
-        ) -> Any:
-            nonlocal network_info_requests
-            response = await original_send(request)
-            network_info_requests += 1
-            if network_info_requests == 2 and response is not None:
-                assert request.seq_id is not None
-                mock_serial.inject_message(
-                    b"0003" + b"00CE",
-                    request.seq_id,
-                )
-            return response
+        def pairing_write(data: bytes) -> None:
+            nonlocal network_info_requests, init_requests
+            identifier = data[4:8]
+            if identifier in (b"0001", b"000A", b"0004"):
+                pairing_requests.append(identifier)
+            if identifier == b"0001":
+                network_info_requests += 1
+                transport._seq_id = inc_seq_id(transport._seq_id)
+                seq_id = transport._seq_id
+                transport.message_response(b"000000C1", seq_id)
+                if network_info_requests > 1:
+                    info = RESPONSE_MESSAGES[b"\x05\x05\x03\x030001CAAB\r\n"][2]
+                    assert info is not None
+                    loop.call_later(0.01, transport.message_response, info, seq_id)
+                loop.call_later(0.02, transport.message_response, b"000300CE", seq_id)
+                if network_info_requests == 1 and out_of_order_info:
+                    info = RESPONSE_MESSAGES[b"\x05\x05\x03\x030001CAAB\r\n"][2]
+                    assert info is not None
+                    loop.call_later(0.03, transport.message_response, info, seq_id)
+                return
+            if identifier == b"000A":
+                init_requests += 1
+                if init_requests <= 2:
+                    transport._seq_id = inc_seq_id(transport._seq_id)
+                    seq_id = transport._seq_id
+                    transport.message_response(b"000000C1", seq_id)
+                    loop.call_later(
+                        0.01,
+                        transport.message_response,
+                        b"001101234567890123450100",
+                        seq_id,
+                    )
+                    return
+            original_write(data)
 
-        monkeypatch.setattr(
-            pw_requests.StickNetworkInfoRequest,
-            "send",
-            send_network_info_with_node_specific,
-        )
+        monkeypatch.setattr(transport, "write", pairing_write)
         discover_nodes = AsyncMock(return_value=True)
         monkeypatch.setattr(stick, "discover_nodes", discover_nodes)
 
         await asyncio.sleep(0.2)
         assert await stick.plus_pair_request("0098765432101234")
         discover_nodes.assert_awaited_once_with(load=True)
+        assert pairing_requests[:8] == [
+            b"0001",
+            b"000A",
+            b"0001",
+            b"000A",
+            b"0004",
+            b"0001",
+            b"000A",
+            b"0004",
+        ]
         await asyncio.sleep(0.2)
 
         await stick.disconnect()

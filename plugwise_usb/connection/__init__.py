@@ -4,33 +4,39 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
+from datetime import UTC, datetime
 import logging
 from typing import Any
 
 from ..api import StickEvent
-from ..constants import MAX_RETRIES, NODE_TIME_OUT, UTF8
+from ..constants import NODE_TIME_OUT, UTF8
 from ..exceptions import MessageError, NodeError, StickError
 from ..helpers.util import validate_mac, version_to_model
 from ..messages.requests import (
+    CircleClockSetRequest,
     CirclePlusConnectRequest,
     NodeInfoRequest,
     NodePingRequest,
     PlugwiseRequest,
     StickInitRequest,
+    StickNetworkInfoPairingRequest,
     StickNetworkInfoRequest,
 )
 from ..messages.responses import (
     NodeInfoResponse,
     NodePingResponse,
+    NodeResponseType,
     NodeSpecificResponse,
     PlugwiseResponse,
     StickInitResponse,
     StickInitShortResponse,
+    StickNetworkInfoResponse,
 )
 from .manager import StickConnectionManager
 from .queue import StickQueue
 
 _LOGGER = logging.getLogger(__name__)
+PAIR_PLUS_MAX_ATTEMPTS = 5
 PAIR_PLUS_NETWORK_INFO_DELAY = 35
 PAIR_PLUS_INIT_DELAY = 5
 PAIR_PLUS_REJOIN_DELAY = 15
@@ -207,10 +213,9 @@ class StickController:
         """Pair Plus-device to Plugwise Stick.
 
         The pairing process should look like:
-        - Repeat sending StickNetworkInfoRequest (0001), wait for responses, initially only StickNetworkInfoResponse (0003). Then send a StickInitRequest (000A), response is initially a StickInitShortResponse.
-          The time between sending the individual StickNetworkInfoRequests must be 35 seconds.
-          Keep repeating unit a NodeSpecificResponse (0002) is receiced to a StickInitRequest.
-          Always send a StickInitRequest following the reception of a StickNetworkInfoResponse.
+        - Send a StickNetworkInfoRequest (0001), wait for the corresponding NodeSpecificResponse (0003). Then send a StickInitRequest (000A), the response is a StickInitShortResponse.
+          Repeat sending these two requests in order, at most 5 times, with 35 seconds between the StickNetworkInfoRequests, until also a StickNetworkInfoResponse (0002) is received before the NodeSpecificResponse.
+          The StickNetworkInfoResponse indicates that the pairing sequence can continue, once the StickInitShortResponse is received after sending the last StickInitRequest, with the first CirclePlusConnectRequest.
         - Then, 5 seconds after the StickInitShortResponse, send the first CirclePlusConnectRequest with bitfield 0001. The responses will be a CirclePlusConnectResponse, the Stick will send a NodeRejoinResponse which can be ignored.
         - 15 seconds after receiving the CirclePlusConnectResponse, send a single StickNetworkInfoRequest. Wait for the NodeSpecificResponse and StickNetworkInfoResponse to arrive, then send a StickInitRequest, the answer should be a StickInitShortResponse.
         - Next, 5 seconds after this last StickInitShortResponse, send the second CirclePlusConnectRequest now with bitfield set to 0101. The responses will be again the Stick NodeRejoinResponse and CirclePlusConnectResponse.
@@ -263,6 +268,7 @@ class StickController:
 
     async def _subscribe_to_node_specific_response(
         self,
+        request: PlugwiseRequest | None = None,
     ) -> tuple[asyncio.Future[NodeSpecificResponse], Callable[[], None]]:
         node_specific_future: asyncio.Future[NodeSpecificResponse] = (
             asyncio.get_running_loop().create_future()
@@ -271,7 +277,10 @@ class StickController:
         async def receive_response(
             response: PlugwiseResponse,
         ) -> bool:
-            if isinstance(response, NodeSpecificResponse):
+            if isinstance(response, NodeSpecificResponse) and (
+                request is None
+                or (request.seq_id is not None and response.seq_id == request.seq_id)
+            ):
                 _LOGGER.debug("Pairing received NodeSpecificResponse")
                 if not node_specific_future.done():
                     node_specific_future.set_result(response)
@@ -285,77 +294,80 @@ class StickController:
         return node_specific_future, unsubscribe_node_specific
 
     async def _initialize_plus_pairing(self) -> None:
-        (
-            node_specific_future,
-            unsubscribe,
-        ) = await self._subscribe_to_node_specific_response()
-        try:
-            short_init_response = None
-            loop = asyncio.get_running_loop()
-            last_sent_at: float | None = None
-            for attempt in range(MAX_RETRIES):
-                if last_sent_at is not None:
-                    remaining_delay = PAIR_PLUS_NETWORK_INFO_DELAY - (
-                        loop.time() - last_sent_at
-                    )
-                    if remaining_delay > 0:
-                        _LOGGER.debug(
-                            "Waiting %.1f seconds before StickNetworkInfoRequest "
-                            "retry %s",
-                            remaining_delay,
-                            attempt + 1,
-                        )
-                        await asyncio.sleep(remaining_delay)
-                _LOGGER.debug(
-                    "Pairing initialization attempt %s of %s",
-                    attempt + 1,
-                    MAX_RETRIES,
+        """Repeat 0001 and 000A until 0002 precedes the corresponding 0003."""
+        loop = asyncio.get_running_loop()
+        last_sent_at: float | None = None
+        missing_response = "StickNetworkInfoResponse"
+        for attempt in range(PAIR_PLUS_MAX_ATTEMPTS):
+            if last_sent_at is not None:
+                remaining_delay = PAIR_PLUS_NETWORK_INFO_DELAY - (
+                    loop.time() - last_sent_at
                 )
-                try:
-                    info_request = StickNetworkInfoRequest(self.send)
-                    info_response = await info_request.send()
-                    last_sent_at = info_request.last_sent_at
-                    if info_response is None:
-                        _LOGGER.debug(
-                            "Pairing received no StickNetworkInfoResponse "
-                            "on attempt %s",
-                            attempt + 1,
-                        )
-                        continue
+                if remaining_delay > 0:
                     _LOGGER.debug(
-                        "Pairing received StickNetworkInfoResponse; "
-                        "sending StickInitRequest"
+                        "Waiting %.1f seconds before StickNetworkInfoRequest attempt %s",
+                        remaining_delay,
+                        attempt + 1,
                     )
-                    init_request = StickInitRequest(self.send)
-                    init_response = await init_request.send()
+                    await asyncio.sleep(remaining_delay)
+            _LOGGER.debug(
+                "Pairing initialization attempt %s of %s",
+                attempt + 1,
+                PAIR_PLUS_MAX_ATTEMPTS,
+            )
+            info_request = StickNetworkInfoPairingRequest(self.send)
+            (
+                node_specific_future,
+                unsubscribe,
+            ) = await self._subscribe_to_node_specific_response(info_request)
+            try:
+                try:
+                    first_response = await info_request.send_pairing()
+                    last_sent_at = info_request.last_sent_at
+                    if first_response is None:
+                        received_node_specific = False
+                    else:
+                        try:
+                            await asyncio.wait_for(node_specific_future, NODE_TIME_OUT)
+                            received_node_specific = True
+                        except TimeoutError:
+                            received_node_specific = False
+                    init_response = await StickInitRequest(self.send).send()
                 except MessageError as exc:
                     raise NodeError(f"Pairing failed: {exc}") from exc
+            finally:
+                unsubscribe()
 
-                _LOGGER.debug(
-                    "Pairing received %s for StickInitRequest",
-                    type(init_response).__name__
-                    if init_response is not None
-                    else "no response",
+            if not received_node_specific:
+                missing_response = "NodeSpecificResponse"
+            elif not isinstance(first_response, StickNetworkInfoResponse):
+                missing_response = (
+                    "StickNetworkInfoResponse before NodeSpecificResponse"
                 )
-                if type(init_response) is StickInitShortResponse:
-                    short_init_response = init_response
-                # Some Stick implementations return the full initialization
-                # response immediately instead of a separate node event.
-                if isinstance(init_response, StickInitResponse):
-                    short_init_response = init_response
-                    break
-                if node_specific_future.done():
-                    break
+            elif type(init_response) is not StickInitShortResponse:
+                missing_response = "StickInitShortResponse"
             else:
-                raise NodeError(
-                    "Pairing failed, NodeSpecificResponse was not received"
-                ) from None
-            if not isinstance(short_init_response, StickInitShortResponse):
-                raise NodeError(
-                    "Pairing failed, StickInitShortResponse was not received"
-                ) from None
-        finally:
-            unsubscribe()
+                return
+
+        raise NodeError(f"Pairing failed, {missing_response} was not received")
+
+    async def set_plus_device_clock(self, mac: str) -> bool:
+        """Set the internal clock of a newly paired Plus-device."""
+        request = CircleClockSetRequest(
+            self.send,
+            bytes(mac, UTF8),
+            datetime.now(tz=UTC),
+            2.0,
+            iso_weekday=True,
+        )
+        try:
+            response = await request.send()
+        except MessageError as exc:
+            _LOGGER.debug("Invalid reply to CircleClockSetRequest: %s", exc)
+            return False
+        return (
+            response is not None and response.ack_id == NodeResponseType.CLOCK_ACCEPTED
+        )
 
     async def _refresh_plus_pairing(self) -> None:
         (

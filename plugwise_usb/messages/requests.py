@@ -396,6 +396,26 @@ class StickNetworkInfoRequest(PlugwiseRequest):
         )
 
 
+class StickNetworkInfoPairingRequest(StickNetworkInfoRequest):
+    """Wait for either response to a network information request during pairing."""
+
+    _reply_identifier_2 = b"0003"
+
+    async def send_pairing(
+        self,
+    ) -> StickNetworkInfoResponse | NodeSpecificResponse | None:
+        """Return the first network information or node-specific response."""
+        result = await self._send_request()
+        if result is None or isinstance(
+            result, (StickNetworkInfoResponse, NodeSpecificResponse)
+        ):
+            return result
+        raise MessageError(
+            f"Invalid response message. Received {result.__class__.__name__}, "
+            "expected StickNetworkInfoResponse or NodeSpecificResponse"
+        )
+
+
 class CirclePlusConnectRequest(PlugwiseRequest):
     """Request to connect a Circle+ to the Stick.
 
@@ -772,15 +792,19 @@ class CircleClockSetRequest(PlugwiseRequest):
     _identifier = b"0016"
 
     # pylint: disable=too-many-arguments
-    def __init__(
+    def __init__(  # noqa: PLR0913 PLR0917
         self,
         send_fn: Callable[[PlugwiseRequest, bool], Awaitable[PlugwiseResponse | None]],
         mac: bytes,
         dt: datetime,
         protocol_version: float,
         reset: bool = False,
+        iso_weekday: bool = False,
     ) -> None:
-        """Initialize CircleLogDataRequest message object."""
+        """Initialize CircleLogDataRequest message object.
+
+        iso_weekday numbers the days from Monday = 1, as Plugwise Source does.
+        """
         super().__init__(send_fn, mac)
         self.priority = Priority.HIGH
         if protocol_version < 2.0:
@@ -795,7 +819,7 @@ class CircleClockSetRequest(PlugwiseRequest):
         )
         this_date = DateTime(dt.year, dt.month, month_minutes)
         this_time = Time(dt.hour, dt.minute, dt.second)
-        day_of_week = Int(dt.weekday(), 2)
+        day_of_week = Int(dt.isoweekday() if iso_weekday else dt.weekday(), 2)
         if reset:
             self._args += [
                 this_date,
