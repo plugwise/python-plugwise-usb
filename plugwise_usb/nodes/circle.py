@@ -272,6 +272,15 @@ class PlugwiseCircle(PlugwiseBaseNode):
             await self._available_update_state(False)
             return False
         await self._available_update_state(True, calibration_response.timestamp)
+        if calibration_response.all_ff:
+            _LOGGER.warning(
+                "No usable energy calibration for %s; using approximate "
+                "uncalibrated power and energy values",
+                self.name,
+            )
+            return await self._calibration_update_state(
+                1.0, 0.0, 0.0, 0.0, save_to_cache=False
+            )
         if not await self._calibration_update_state(
             calibration_response.gain_a,
             calibration_response.gain_b,
@@ -316,7 +325,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
             cal_gain_b,
             cal_noise,
             cal_tot,
-            load_from_cache=True,
+            save_to_cache=False,
         )
         if result:
             _LOGGER.debug(
@@ -335,7 +344,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
         gain_b: float | None,
         off_noise: float | None,
         off_tot: float | None,
-        load_from_cache: bool = False,
+        save_to_cache: bool = True,
     ) -> bool:
         """Process new energy calibration settings. Returns True if successful."""
         if gain_a is None or gain_b is None or off_noise is None or off_tot is None:
@@ -347,7 +356,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
         )
         # Forward calibration config to energy collection
         self._energy_counters.calibration = self._calibration
-        if self._cache_enabled and not load_from_cache:
+        if self._cache_enabled and save_to_cache:
             self._set_cache(CACHE_CALIBRATION_GAIN_A, gain_a)
             self._set_cache(CACHE_CALIBRATION_GAIN_B, gain_b)
             self._set_cache(CACHE_CALIBRATION_NOISE, off_noise)

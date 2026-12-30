@@ -708,6 +708,17 @@ class EnergyCalibrationResponse(PlugwiseResponse):
         self._off_tot = Float(0, 8)
         self._off_noise = Float(0, 8)
         self._params += [self._gain_a, self._gain_b, self._off_tot, self._off_noise]
+        self._all_ff = False
+
+    def _parse_params(self, response: bytes) -> bytes:
+        remaining = super()._parse_params(response)
+        self._all_ff = response[:32].upper() == b"FFFFFFFF" * 4
+        return remaining
+
+    @property
+    def all_ff(self) -> bool:
+        """Return whether all four calibration fields are FFFFFFFF."""
+        return self._all_ff
 
     @property
     def gain_a(self) -> float:

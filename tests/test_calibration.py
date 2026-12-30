@@ -6,7 +6,7 @@ from typing import Any
 
 from plugwise_usb.api import NodeEvent, NodeType
 from plugwise_usb.messages.requests import PlugwiseRequest
-from plugwise_usb.messages.responses import PlugwiseResponse
+from plugwise_usb.messages.responses import EnergyCalibrationResponse, PlugwiseResponse
 from plugwise_usb.nodes import circle
 from plugwise_usb.nodes.circle import CIRCLE_FEATURES, PlugwiseCircle
 import pytest
@@ -105,6 +105,7 @@ async def test_calibration_update_reports_non_finite_response_as_failure(
                     "off_noise": 3.0,
                     "off_tot": inf,
                     "timestamp": None,
+                    "all_ff": False,
                 },
             )()
 
@@ -114,3 +115,48 @@ async def test_calibration_update_reports_non_finite_response_as_failure(
     assert not await node.calibration_update()
     assert node._calibration is None
     assert node._energy_counters.calibration is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fields", "expected_success"),
+    [
+        (b"FFFFFFFF" * 4, True),
+        (b"ffffffff" * 4, True),
+        (b"FFFFFFFF" * 3 + b"3F800000", False),
+        (b"7FC00000" * 4, False),
+    ],
+)
+async def test_all_ff_calibration_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fields: bytes,
+    expected_success: bool,
+) -> None:
+    """Only an all-FF response uses temporary neutral calibration."""
+    data = b"00270008" + MAC.encode() + fields
+    response = EnergyCalibrationResponse()
+    response.deserialize(
+        b"\x05\x05\x03\x03" + data + response.calculate_checksum(data) + b"\r\n"
+    )
+
+    class CalibrationRequest:
+        def __init__(self, *_args: Any) -> None:
+            pass
+
+        async def send(self) -> EnergyCalibrationResponse:
+            return response
+
+    node = _make_node()
+    node._cache_enabled = True
+    monkeypatch.setattr(circle, "EnergyCalibrationRequest", CalibrationRequest)
+
+    assert await node.calibration_update() is expected_success
+    if expected_success:
+        assert node._calibration is node._energy_counters.calibration
+        assert node._calc_watts(56, 8, 13) == pytest.approx(14.9273301)
+        assert "approximate uncalibrated power and energy" in caplog.text
+        assert node._get_cache(circle.CACHE_CALIBRATION_GAIN_A) is None
+    else:
+        assert node._calibration is None
+        assert node._energy_counters.calibration is None

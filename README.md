@@ -39,6 +39,13 @@ You can add our `custom_component` repository to HACS, do note that we do not in
 
 See the [`plugwise_usb-beta`](https://github.com/plugwise/plugwise_usb-beta) repository for more info.
 
+### Calibration fallback
+
+When a Circle or Circle+ returns `FFFFFFFF` for all four calibration fields,
+the library uses neutral calibration for the current session and logs a warning.
+Power and energy readings may be approximate. The fallback is not cached, so
+without valid cached calibration, it is requested again after a restart.
+
 ## Development/patches
 
 Like Home Assistant Core we use `pre-commit` and additionally run [pre-commit.ci](http://pre-commit.ci) to automatically validate your commits and PRs.

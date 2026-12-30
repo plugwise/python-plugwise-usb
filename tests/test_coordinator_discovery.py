@@ -108,6 +108,7 @@ async def test_failed_calibration_is_retried_until_circle_plus_loads(
             off_noise=0.0,
             off_tot=0.0,
             timestamp=datetime.now(UTC),
+            all_ff=False,
         )
 
     send_calibration = AsyncMock(side_effect=[response(nan), response(1.0)])
