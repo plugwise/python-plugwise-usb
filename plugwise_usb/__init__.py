@@ -6,7 +6,7 @@ in the LICENSE file.
 
 from __future__ import annotations
 
-from asyncio import get_running_loop
+from asyncio import Lock, get_running_loop
 from collections.abc import Callable, Coroutine
 from functools import wraps
 import logging
@@ -15,6 +15,7 @@ from typing import Any, Final, TypeVar, cast
 from .api import NodeEvent, PlugwiseNode, StickEvent
 from .connection import StickController
 from .exceptions import (
+    CacheError,
     MessageError,
     NodeError,
     PlugwiseException,
@@ -67,6 +68,7 @@ class Stick:
         self._controller = StickController()
         self._network: StickNetwork | None = None
         self._cache_enabled = cache_enabled
+        self._cache_config_lock = Lock()
         self._port = port
         self._cache_folder: str = ""
         self._create_root_cache_folder = False
@@ -82,7 +84,7 @@ class Stick:
         if cache_folder == self._cache_folder:
             return
         if self._network is not None:
-            self._network.cache_folder = cache_folder
+            raise CacheError("Use reconfigure_cache() after initialization")
         self._cache_folder = cache_folder
 
     @property
@@ -93,9 +95,33 @@ class Stick:
     @cache_enabled.setter
     def cache_enabled(self, enable: bool = True) -> None:
         """Enable or disable usage of cache."""
-        if self._network is not None:
-            self._network.cache_enabled = enable
+        if enable != self._cache_enabled and self._network is not None:
+            raise CacheError("Use reconfigure_cache() after initialization")
         self._cache_enabled = enable
+
+    async def reconfigure_cache(
+        self,
+        *,
+        folder: str | None = None,
+        enabled: bool | None = None,
+        create_root_folder: bool | None = None,
+    ) -> None:
+        """Change cache settings safely while the network is active."""
+        async with self._cache_config_lock:
+            new_folder = self._cache_folder if folder is None else folder
+            new_enabled = self._cache_enabled if enabled is None else enabled
+            create_folder = (
+                self._create_root_cache_folder
+                if create_root_folder is None
+                else create_root_folder
+            )
+            if self._network is not None:
+                await self._network.reconfigure_cache(
+                    new_folder, new_enabled, create_folder
+                )
+            self._cache_folder = new_folder
+            self._cache_enabled = new_enabled
+            self._create_root_cache_folder = create_folder
 
     @property
     def nodes(self) -> dict[str, PlugwiseNode]:
@@ -325,9 +351,10 @@ class Stick:
         return True
 
     @raise_not_connected
-    async def initialize(self, create_root_cache_folder: bool = False) -> bool:
+    async def initialize(self, create_root_cache_folder: bool | None = None) -> bool:
         """Initialize connection to USB-Stick."""
-        self._create_root_cache_folder = create_root_cache_folder
+        if create_root_cache_folder is not None:
+            self._create_root_cache_folder = create_root_cache_folder
         await self._controller.initialize_stick()
         # Check if network is offline = StickInitShortResponse
         if self._controller.mac_coordinator is None:
@@ -336,7 +363,7 @@ class Stick:
         if self._network is None:
             self._network = StickNetwork(self._controller)
             self._network.cache_folder = self._cache_folder
-            self._network.cache_folder_create = create_root_cache_folder
+            self._network.cache_folder_create = self._create_root_cache_folder
             self._network.cache_enabled = self._cache_enabled
             if self._cache_enabled:
                 await self._network.initialize_cache()
@@ -350,6 +377,7 @@ class Stick:
         if self._network is None:
             self._network = StickNetwork(self._controller)
             self._network.cache_folder = self._cache_folder
+            self._network.cache_folder_create = self._create_root_cache_folder
             self._network.cache_enabled = self._cache_enabled
             if self._cache_enabled:
                 await self._network.initialize_cache()

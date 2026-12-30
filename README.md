@@ -48,6 +48,17 @@ the controller reports pairing failure or initial discovery does not succeed;
 pairing and discovery can also raise errors. A successful return does not mean
 the background registry scan has completed.
 
+### Cache configuration
+
+Set `stick.cache_folder` and `stick.cache_enabled` before initialization. After
+initialization, use `await stick.reconfigure_cache(folder=..., enabled=...)`;
+either argument may be omitted to leave it unchanged. To create a missing root
+folder, pass `create_root_folder=True`.
+
+Reconfiguration waits for pending saves before switching caches. It preserves
+cached state in memory but does not copy existing cache files to the new folder.
+Save and initialization errors are raised to the caller.
+
 ### Calibration fallback
 
 When a Circle or Circle+ returns `FFFFFFFF` for all four calibration fields,

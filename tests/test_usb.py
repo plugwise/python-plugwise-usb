@@ -1577,6 +1577,7 @@ class TestStick:
     @pytest.mark.asyncio
     async def test_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa:  PLR0915
         """Test PlugwiseCache class."""
+        monkeypatch.setattr(pw_helpers_cache.Path, "replace", MagicMock())
         monkeypatch.setattr(pw_helpers_cache, "os_name", "nt")
         monkeypatch.setattr(pw_helpers_cache, "os_getenv", self.fake_env)
         monkeypatch.setattr(pw_helpers_cache, "os_path_expand_user", self.fake_env)
@@ -1680,6 +1681,7 @@ class TestStick:
     @pytest.mark.asyncio
     async def test_network_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test NetworkRegistrationCache class."""
+        monkeypatch.setattr(pw_helpers_cache.Path, "replace", MagicMock())
         monkeypatch.setattr(pw_helpers_cache, "os_name", "nt")
         monkeypatch.setattr(pw_helpers_cache, "os_getenv", self.fake_env)
         monkeypatch.setattr(pw_helpers_cache, "os_path_expand_user", self.fake_env)
@@ -1756,6 +1758,7 @@ class TestStick:
     @pytest.mark.asyncio
     async def test_node_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test NodeCache class."""
+        monkeypatch.setattr(pw_helpers_cache.Path, "replace", MagicMock())
         monkeypatch.setattr(pw_helpers_cache, "ospath", MockOsPath())
         monkeypatch.setattr(pw_helpers_cache, "os_name", "nt")
         monkeypatch.setattr(pw_helpers_cache, "os_getenv", self.fake_env)
@@ -2797,6 +2800,7 @@ class TestStick:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Testing discovery of nodes."""
+        monkeypatch.setattr(pw_helpers_cache.Path, "replace", MagicMock())
 
         def fake_cache(dummy: object, setting: str) -> str | None:  # noqa: PLR0911
             """Fake cache retrieval."""
@@ -3097,12 +3101,12 @@ class TestStick:
 
         # test disable cache
         assert stick.cache_enabled
-        stick.cache_enabled = False
+        await stick.reconfigure_cache(enabled=False)
         assert not stick.cache_enabled
 
         # test changing cache_folder
         assert stick.cache_folder == ""
-        stick.cache_folder = "mock_folder_that_exists"
+        await stick.reconfigure_cache(folder="mock_folder_that_exists")
         assert stick.cache_folder == "mock_folder_that_exists"
 
         with patch("aiofiles.threadpool.sync_open", return_value=mock_file_stream):

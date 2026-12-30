@@ -139,11 +139,9 @@ class PlugwiseCache:
             )
 
         except OSError as exc:
-            _LOGGER.warning(
-                "%s while writing data to cache file %s (aiofiles atomic write)",
-                exc,
-                str(self._cache_file),
-            )
+            raise CacheError(
+                f"Unable to write cache file '{self._cache_file}': {exc}"
+            ) from exc
         finally:
             # Cleanup on error
             if temp_path and temp_path.exists():
@@ -176,12 +174,9 @@ class PlugwiseCache:
             ) as read_file_data:
                 lines: list[str] = await read_file_data.readlines()
         except OSError as exc:
-            # suppress file errors as this is expected the first time
-            # when no cache file exists yet.
-            _LOGGER.warning(
-                "OS error %s while reading cache file %s", exc, str(self._cache_file)
-            )
-            return current_data
+            raise CacheError(
+                f"Unable to read cache file '{self._cache_file}': {exc}"
+            ) from exc
 
         for line in lines:
             data = line.strip()

@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from asyncio import Task, create_task, gather, sleep
+from asyncio import Lock, Task, create_task, gather, sleep
 from collections.abc import Callable, Coroutine
 from datetime import datetime, timedelta
 import logging
@@ -49,15 +49,18 @@ class StickNetwork:
     ) -> None:
         """Initialize the USB-Stick zigbee network class."""
         self._controller = controller
+        self._cache_lock = Lock()
         self._register = StickNetworkRegister(
             bytes(controller.mac_coordinator, encoding=UTF8),
             controller.send,
+            self._cache_lock,
         )
         self._is_running: bool = False
 
         self._cache_folder: str = ""
         self._cache_enabled: bool = False
         self._cache_folder_create = False
+        self._cache_configured = False
 
         self._discover: bool = False
         self._nodes: dict[str, PlugwiseNode] = {}
@@ -91,6 +94,10 @@ class StickNetwork:
     @cache_enabled.setter
     def cache_enabled(self, enable: bool = True) -> None:
         """Enable or disable usage of cache of network register."""
+        if enable != self._cache_enabled and (
+            self._cache_configured or self._is_running or self._cache_lock.locked()
+        ):
+            raise CacheError("Use Stick.reconfigure_cache() after initialization")
         self._register.cache_enabled = enable
         if self._cache_enabled != enable:
             for node in self._nodes.values():
@@ -105,6 +112,10 @@ class StickNetwork:
     @cache_folder.setter
     def cache_folder(self, cache_folder: str) -> None:
         """Set path to cache data of network register."""
+        if cache_folder != self._cache_folder and (
+            self._cache_configured or self._is_running or self._cache_lock.locked()
+        ):
+            raise CacheError("Use Stick.reconfigure_cache() after initialization")
         self._cache_folder = cache_folder
         self._register.cache_folder = cache_folder
         for node in self._nodes.values():
@@ -125,6 +136,35 @@ class StickNetwork:
         if not self._cache_enabled:
             raise CacheError("Unable to initialize cache, enable cache first.")
         await self._register.initialize_cache(self._cache_folder_create)
+        self._cache_configured = True
+
+    async def reconfigure_cache(
+        self, folder: str, enabled: bool, create_folder: bool
+    ) -> None:
+        """Drain pending saves and switch all caches to a new configuration."""
+        async with self._cache_lock:
+            if (
+                folder == self._cache_folder
+                and enabled == self._cache_enabled
+                and create_folder == self._cache_folder_create
+            ):
+                return
+            commit_registry = await self._register._prepare_cache_reconfiguration(
+                folder, enabled, create_folder
+            )
+            commit_nodes = [
+                await node._prepare_cache_reconfiguration(
+                    folder, enabled, create_folder
+                )
+                for node in self._nodes.values()
+            ]
+            commit_registry()
+            for commit in commit_nodes:
+                commit()
+            self._cache_folder = folder
+            self._cache_enabled = enabled
+            self._cache_folder_create = create_folder
+            self._cache_configured = True
 
     @property
     def controller_active(self) -> bool:
@@ -360,34 +400,37 @@ class StickNetwork:
         node_type: NodeType,
     ) -> None:
         """Create node object and update network registry."""
-        if self._nodes.get(mac) is not None:
-            _LOGGER.debug(
-                "Skip creating node object because node object for mac %s already exists",
+        async with self._cache_lock:
+            if self._nodes.get(mac) is not None:
+                _LOGGER.debug(
+                    "Skip creating node object because node object for mac %s already exists",
+                    mac,
+                )
+                return
+            node = get_plugwise_node(
                 mac,
+                self._controller,
+                self._notify_node_event_subscribers,
+                node_type,
             )
-            return
-        node = get_plugwise_node(
-            mac,
-            self._controller,
-            self._notify_node_event_subscribers,
-            node_type,
-        )
-        if node is None:
-            _LOGGER.warning("Node %s of type %s is unsupported", mac, str(node_type))
-            return
-        self._nodes[mac] = node
-        _LOGGER.debug("%s node %s added", node.__class__.__name__, mac)
+            if node is None:
+                _LOGGER.warning(
+                    "Node %s of type %s is unsupported", mac, str(node_type)
+                )
+                return
+            if self._cache_enabled:
+                _LOGGER.debug(
+                    "Enable caching for node %s to folder '%s'",
+                    mac,
+                    self._cache_folder,
+                )
+                node.cache_folder = self._cache_folder
+                node.cache_folder_create = self._cache_folder_create
+                node.cache_enabled = True
+            node._set_cache_lock(self._cache_lock)
+            self._nodes[mac] = node
+            _LOGGER.debug("%s node %s added", node.__class__.__name__, mac)
         await self._register.update_network_nodetype(mac, node_type)
-
-        if self._cache_enabled:
-            _LOGGER.debug(
-                "Enable caching for node %s to folder '%s'",
-                mac,
-                self._cache_folder,
-            )
-            self._nodes[mac].cache_folder = self._cache_folder
-            self._nodes[mac].cache_folder_create = self._cache_folder_create
-            self._nodes[mac].cache_enabled = True
 
     async def _discover_battery_powered_node(
         self,

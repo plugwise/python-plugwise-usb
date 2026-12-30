@@ -1,5 +1,7 @@
 """Plugwise USB-Stick API."""
 
+from asyncio import Lock
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum, IntEnum, StrEnum, auto
@@ -418,6 +420,14 @@ class PlugwiseNode(Protocol):
         self, trigger_only: bool = True, full_write: bool = False
     ) -> None:
         """Write currently cached information to cache file."""
+
+    def _set_cache_lock(self, lock: Lock) -> None:
+        """Set the network's cache coordination lock."""
+
+    async def _prepare_cache_reconfiguration(
+        self, folder: str, enabled: bool, create_folder: bool
+    ) -> Callable[[], None]:
+        """Prepare a cache configuration and return its commit operation."""
 
     # endregion
 

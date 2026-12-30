@@ -10,7 +10,8 @@ from unittest.mock import AsyncMock, Mock
 
 from plugwise_usb import Stick
 from plugwise_usb.api import NodeEvent, NodeType
-from plugwise_usb.exceptions import StickError
+from plugwise_usb.exceptions import CacheError, StickError
+import plugwise_usb.helpers.cache as cache_module
 from plugwise_usb.messages.responses import NodeResponse
 import plugwise_usb.network as network_module
 from plugwise_usb.network import StickNetwork
@@ -21,6 +22,342 @@ import pytest
 
 MAC = "0123456789ABCDEF"
 LINKED_MAC = "FEDCBA9876543210"
+
+
+async def make_cached_stick(folder: Path) -> tuple[Stick, PlugwiseCirclePlus]:
+    """Create an initialized network and node backed by a real cache folder."""
+    controller = SimpleNamespace(
+        mac_coordinator=MAC, send=AsyncMock(), subscribe_to_messages=AsyncMock()
+    )
+    network = StickNetwork(controller)
+    network.cache_folder = str(folder)
+    network.cache_enabled = True
+    await network.initialize_cache()
+    node = PlugwiseCirclePlus(MAC, NodeType.CIRCLE_PLUS, controller, AsyncMock())
+    node.cache_folder = str(folder)
+    node.cache_enabled = True
+    await node._node_cache.initialize_cache()
+    node._loaded = True
+    node._initialized = True
+    node._set_cache_lock(network._cache_lock)
+    network._nodes[MAC] = node
+    stick = Stick(cache_enabled=True)
+    stick.cache_folder = str(folder)
+    stick._network = network
+    return stick, node
+
+
+@pytest.mark.asyncio
+async def test_cache_reconfiguration_waits_for_saves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Drain old saves and direct saves queued during reconfiguration to the new folder."""
+    old_folder = tmp_path / "old"
+    new_folder = tmp_path / "new"
+    old_folder.mkdir()
+    new_folder.mkdir()
+    stick, node = await make_cached_stick(old_folder)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    waiting = asyncio.Event()
+    old_save = node._node_cache.save_cache
+    wait_save = node._wait_cache_save
+
+    async def delayed_save(rewrite: bool = False) -> None:
+        started.set()
+        await release.wait()
+        await old_save(rewrite)
+
+    async def record_wait() -> None:
+        waiting.set()
+        await wait_save()
+
+    monkeypatch.setattr(node._node_cache, "save_cache", delayed_save)
+    monkeypatch.setattr(node, "_wait_cache_save", record_wait)
+    node._set_cache("key", "before")
+    await node.save_cache()
+    await asyncio.wait_for(started.wait(), 1)
+    waiting.clear()
+    change = asyncio.create_task(stick.reconfigure_cache(folder=str(new_folder)))
+    await asyncio.wait_for(waiting.wait(), 1)
+    assert not change.done()
+    node._set_cache("key", "after")
+    queued_save = asyncio.create_task(node.save_cache(trigger_only=False))
+    release.set()
+    await asyncio.wait_for(change, 2)
+    await asyncio.wait_for(queued_save, 2)
+
+    assert stick.cache_folder == str(new_folder)
+    assert (old_folder / f"{MAC}.cache").is_file()
+    assert "key;after" in (new_folder / f"{MAC}.cache").read_text()
+
+
+@pytest.mark.asyncio
+async def test_cache_reconfiguration_failure_preserves_configuration(
+    tmp_path: Path,
+) -> None:
+    """A missing destination must leave the previous caches active."""
+    stick, node = await make_cached_stick(tmp_path)
+
+    with pytest.raises(CacheError):
+        await stick.reconfigure_cache(folder=str(tmp_path / "missing"))
+
+    assert stick.cache_folder == str(tmp_path)
+    assert node.cache_folder == str(tmp_path)
+    node._set_cache("key", "value")
+    await node.save_cache(trigger_only=False)
+    assert "key;value" in (tmp_path / f"{MAC}.cache").read_text()
+
+
+@pytest.mark.asyncio
+async def test_node_cache_initialization_failure_is_atomic(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Failure after registry preparation must not switch any live caches."""
+    destination = tmp_path / "new"
+    destination.mkdir()
+    stick, node = await make_cached_stick(tmp_path)
+    cache_type = type(node._node_cache)
+    original_initialize = cache_type.initialize_cache
+
+    async def fail_new_cache(cache: Any, create_root_folder: bool = False) -> None:
+        if cache.cache_root_directory == str(destination):
+            raise CacheError("node initialization failed")
+        await original_initialize(cache, create_root_folder)
+
+    monkeypatch.setattr(cache_type, "initialize_cache", fail_new_cache)
+    with pytest.raises(CacheError, match="node initialization failed"):
+        await stick.reconfigure_cache(folder=str(destination))
+
+    assert stick.cache_folder == str(tmp_path)
+    assert node.cache_folder == str(tmp_path)
+    assert stick._network._register.cache_folder == str(tmp_path)
+    node._set_cache("key", "value")
+    await node.save_cache(trigger_only=False)
+    assert "key;value" in (tmp_path / f"{MAC}.cache").read_text()
+
+
+@pytest.mark.asyncio
+async def test_cache_reconfiguration_propagates_pending_save_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Do not change settings when a pending save failed."""
+    stick, node = await make_cached_stick(tmp_path)
+    monkeypatch.setattr(
+        node._node_cache, "save_cache", AsyncMock(side_effect=CacheError("save failed"))
+    )
+    await node.save_cache()
+
+    with pytest.raises(CacheError, match="save failed"):
+        await stick.reconfigure_cache(enabled=False)
+
+    assert stick.cache_enabled
+    assert node.cache_enabled
+    await stick.reconfigure_cache(enabled=False)
+    assert not stick.cache_enabled
+    assert not node.cache_enabled
+
+
+@pytest.mark.asyncio
+async def test_cache_reconfiguration_propagates_write_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A filesystem write failure is reported rather than silently discarded."""
+    stick, node = await make_cached_stick(tmp_path)
+    monkeypatch.setattr(
+        cache_module.Path, "replace", Mock(side_effect=OSError("disk error"))
+    )
+    node._set_cache("key", "value")
+    await node.save_cache()
+
+    with pytest.raises(CacheError, match="disk error"):
+        await stick.reconfigure_cache(enabled=False)
+
+    assert stick.cache_enabled
+
+
+@pytest.mark.asyncio
+async def test_cache_save_propagates_read_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A read failure during a save must not overwrite existing cache data."""
+    _, node = await make_cached_stick(tmp_path)
+    cache_file = tmp_path / f"{MAC}.cache"
+    cache_file.write_text("original;value\n")
+    node._set_cache("key", "value")
+    monkeypatch.setattr(
+        cache_module, "aiofiles_open", Mock(side_effect=OSError("read error"))
+    )
+
+    with pytest.raises(CacheError, match="read error"):
+        await node.save_cache(trigger_only=False)
+
+    assert cache_file.read_text() == "original;value\n"
+
+
+@pytest.mark.asyncio
+async def test_cache_reconfiguration_waits_for_registry_save(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A registry write in progress must finish before changing cache folders."""
+    destination = tmp_path / "new"
+    destination.mkdir()
+    stick, _ = await make_cached_stick(tmp_path)
+    register = stick._network._register
+    cache = register._network_cache
+    assert cache is not None
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original_save = cache.save_cache
+
+    async def delayed_save() -> None:
+        started.set()
+        await release.wait()
+        await original_save()
+
+    monkeypatch.setattr(cache, "save_cache", delayed_save)
+    saving = asyncio.create_task(
+        register.update_network_nodetype(LINKED_MAC, NodeType.CIRCLE)
+    )
+    await asyncio.wait_for(started.wait(), 1)
+    change = asyncio.create_task(stick.reconfigure_cache(folder=str(destination)))
+    await asyncio.sleep(0)
+    assert not change.done()
+    release.set()
+    await asyncio.wait_for(saving, 2)
+    await asyncio.wait_for(change, 2)
+
+    assert f"{LINKED_MAC};CIRCLE" in (tmp_path / "nodetype.cache").read_text()
+    assert register._network_cache.nodetypes[LINKED_MAC] == NodeType.CIRCLE
+
+
+@pytest.mark.asyncio
+async def test_failed_registry_save_can_be_retried_after_reconfiguration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Retain unsaved registry changes when moving to another folder."""
+    destination = tmp_path / "new"
+    destination.mkdir()
+    stick, _ = await make_cached_stick(tmp_path)
+    register = stick._network._register
+    replace = cache_module.Path.replace
+    calls = 0
+
+    def fail_once(path: Path, target: Path) -> Path:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("disk error")
+        return replace(path, target)
+
+    monkeypatch.setattr(cache_module.Path, "replace", fail_once)
+    with pytest.raises(CacheError, match="disk error"):
+        await register.update_network_nodetype(LINKED_MAC, NodeType.CIRCLE)
+    await stick.reconfigure_cache(folder=str(destination))
+    await register.update_network_nodetype(LINKED_MAC, NodeType.CIRCLE)
+    assert f"{LINKED_MAC};CIRCLE" in (destination / "nodetype.cache").read_text()
+
+
+@pytest.mark.asyncio
+async def test_cache_reconfiguration_before_initialization(tmp_path: Path) -> None:
+    """Preserve the requested folder-creation setting during initialization."""
+    controller = SimpleNamespace(
+        is_connected=True,
+        mac_coordinator=MAC,
+        initialize_stick=AsyncMock(),
+        send=AsyncMock(),
+    )
+    stick = Stick(cache_enabled=True)
+    stick._controller = controller
+    destination = tmp_path / "new"
+    await stick.reconfigure_cache(folder=str(destination), create_root_folder=True)
+    assert await stick.initialize()
+    assert destination.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_cache_reconfiguration_keeps_pending_save(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Cancelling reconfiguration must not cancel an in-progress save."""
+    stick, node = await make_cached_stick(tmp_path)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    waiting = asyncio.Event()
+    old_save = node._node_cache.save_cache
+    wait_save = node._wait_cache_save
+
+    async def delayed_save(rewrite: bool = False) -> None:
+        started.set()
+        await release.wait()
+        await old_save(rewrite)
+
+    async def record_wait() -> None:
+        waiting.set()
+        await wait_save()
+
+    monkeypatch.setattr(node._node_cache, "save_cache", delayed_save)
+    monkeypatch.setattr(node, "_wait_cache_save", record_wait)
+    node._set_cache("key", "value")
+    await node.save_cache()
+    await asyncio.wait_for(started.wait(), 1)
+    waiting.clear()
+    change = asyncio.create_task(stick.reconfigure_cache(enabled=False))
+    await asyncio.wait_for(waiting.wait(), 1)
+    change.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await change
+    assert stick.cache_enabled
+    assert node._cache_save_task is not None
+    assert not node._cache_save_task.cancelled()
+    release.set()
+    await asyncio.wait_for(stick.reconfigure_cache(enabled=False), 2)
+    assert "key;value" in (tmp_path / f"{MAC}.cache").read_text()
+
+
+@pytest.mark.asyncio
+async def test_cache_reconfiguration_reenables_loaded_nodes(tmp_path: Path) -> None:
+    """Re-enabling caching initializes both registry and loaded node caches."""
+    stick, node = await make_cached_stick(tmp_path)
+    await stick.reconfigure_cache(enabled=False)
+    destination = tmp_path / "new"
+    await stick.reconfigure_cache(
+        enabled=True, folder=str(destination), create_root_folder=True
+    )
+    node._set_cache("key", "value")
+    await node.save_cache(trigger_only=False)
+    await stick._network._register.update_network_nodetype(LINKED_MAC, NodeType.CIRCLE)
+    assert "key;value" in (destination / f"{MAC}.cache").read_text()
+    assert f"{LINKED_MAC};CIRCLE" in (destination / "nodetype.cache").read_text()
+
+
+@pytest.mark.asyncio
+async def test_existing_registry_entry_is_saved_after_folder_change(
+    tmp_path: Path,
+) -> None:
+    """Unchanged registry entries still need saving in the new folder."""
+    stick, _ = await make_cached_stick(tmp_path)
+    register = stick._network._register
+    await register.update_network_nodetype(LINKED_MAC, NodeType.CIRCLE)
+    destination = tmp_path / "new"
+    destination.mkdir()
+    await stick.reconfigure_cache(folder=str(destination))
+    await register.update_network_nodetype(LINKED_MAC, NodeType.CIRCLE)
+    assert f"{LINKED_MAC};CIRCLE" in (destination / "nodetype.cache").read_text()
+
+
+@pytest.mark.asyncio
+async def test_cache_setters_reject_changes_after_initialization(
+    tmp_path: Path,
+) -> None:
+    """Runtime changes must use the async operation."""
+    stick, node = await make_cached_stick(tmp_path)
+    with pytest.raises(CacheError, match="reconfigure_cache"):
+        stick.cache_enabled = False
+    with pytest.raises(CacheError, match="reconfigure_cache"):
+        stick.cache_folder = str(tmp_path / "other")
+    with pytest.raises(CacheError, match="reconfigure_cache"):
+        node.cache_folder = str(tmp_path / "other")
 
 
 @pytest.mark.asyncio
@@ -63,6 +400,7 @@ async def test_pair_starts_discovery_after_initially_offline_stick(
             load=AsyncMock(return_value=True),
             is_loaded=True,
             message_for_node=AsyncMock(),
+            _set_cache_lock=Mock(),
         )
         for mac in (MAC, LINKED_MAC)
     }

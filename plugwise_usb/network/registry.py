@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from asyncio import CancelledError, Task, create_task, sleep
+from asyncio import CancelledError, Lock, Task, create_task, sleep
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 import logging
@@ -34,10 +34,12 @@ class StickNetworkRegister:
         self,
         mac_network_controller: bytes,
         send_fn: Callable[[PlugwiseRequest, bool], Awaitable[PlugwiseResponse | None]],
+        cache_lock: Lock | None = None,
     ) -> None:
         """Initialize network register."""
         self._mac_nc = mac_network_controller
         self._send_to_controller = send_fn
+        self._cache_lock = cache_lock if cache_lock is not None else Lock()
         self._cache_folder: str = ""
         self._cache_restored = False
         self._cache_enabled = False
@@ -71,9 +73,27 @@ class StickNetworkRegister:
 
     async def initialize_cache(self, create_root_folder: bool = False) -> None:
         """Initialize cache."""
-        if not self._cache_enabled or self._network_cache is None:
-            raise CacheError("Unable to initialize cache, enable cache first.")
-        await self._network_cache.initialize_cache(create_root_folder)
+        async with self._cache_lock:
+            if not self._cache_enabled or self._network_cache is None:
+                raise CacheError("Unable to initialize cache, enable cache first.")
+            await self._network_cache.initialize_cache(create_root_folder)
+
+    async def _prepare_cache_reconfiguration(
+        self, folder: str, enabled: bool, create_folder: bool
+    ) -> Callable[[], None]:
+        """Prepare new cache storage while the network cache lock is held."""
+        cache = NetworkRegistrationCache(folder)
+        if enabled:
+            await cache.initialize_cache(create_folder)
+
+        def commit() -> None:
+            if self._network_cache is not None:
+                cache.copy_from(self._network_cache)
+            self._network_cache = cache
+            self._cache_folder = folder
+            self._cache_enabled = enabled
+
+        return commit
 
     @property
     def cache_folder(self) -> str:
@@ -150,14 +170,15 @@ class StickNetworkRegister:
 
     async def restore_network_cache(self) -> None:
         """Restore previously saved cached network and node information."""
-        if self._network_cache is None:
-            _LOGGER.error("Unable to restore cache when cache is not initialized")
-            return
-        if not self._cache_restored:
-            if not self._network_cache.initialized:
-                await self._network_cache.initialize_cache()
-            await self._network_cache.restore_cache()
-        self._cache_restored = True
+        async with self._cache_lock:
+            if not self._cache_enabled or self._network_cache is None:
+                _LOGGER.error("Unable to restore cache when cache is not initialized")
+                return
+            if not self._cache_restored:
+                if not self._network_cache.initialized:
+                    await self._network_cache.initialize_cache()
+                await self._network_cache.restore_cache()
+            self._cache_restored = True
 
     async def retrieve_network_registration(
         self, address: int, retry: bool = True
@@ -182,9 +203,10 @@ class StickNetworkRegister:
 
     async def update_network_nodetype(self, mac: str, node_type: NodeType) -> None:
         """Update NodeType inside registry and cache."""
-        if self._network_cache is None or mac == "":
-            return
-        await self._network_cache.update_nodetype(mac, node_type)
+        async with self._cache_lock:
+            if not self._cache_enabled or self._network_cache is None or mac == "":
+                return
+            await self._network_cache.update_nodetype(mac, node_type)
 
     def update_network_registration(self, mac: str) -> bool:
         """Add a mac to the network registration list return True if it was newly added."""
@@ -197,8 +219,9 @@ class StickNetworkRegister:
         """Remove a mac from the network registration list."""
         if mac in self._registry:
             self._registry.remove(mac)
-            if self._network_cache is not None:
-                await self._network_cache.prune_cache(self._registry)
+            async with self._cache_lock:
+                if self._cache_enabled and self._network_cache is not None:
+                    await self._network_cache.prune_cache(self._registry)
 
     async def update_missing_registrations_circleplus(self) -> None:
         """Full retrieval of all (unknown) network registrations from network controller."""
@@ -220,14 +243,15 @@ class StickNetworkRegister:
             await sleep(self._registration_scan_delay)
         _LOGGER.debug("CirclePlus registry scan finished")
         self._scan_completed = True
-        if self._network_cache is not None:
-            await self._network_cache.prune_cache(_maintenance_registry)
+        async with self._cache_lock:
+            if self._cache_enabled and self._network_cache is not None:
+                await self._network_cache.prune_cache(_maintenance_registry)
         if self._scan_completed_callback is not None:
             await self._scan_completed_callback()
 
     async def load_registrations_from_cache(self) -> None:
         """Quick retrieval of all unknown network registrations from cache."""
-        if self._network_cache is None:
+        if not self._cache_enabled or self._network_cache is None:
             self._registration_scan_delay = CIRCLEPLUS_SCANREQUEST_QUICK
             return
         if len(self._network_cache.nodetypes) < 4:
@@ -288,9 +312,10 @@ class StickNetworkRegister:
 
     async def clear_register_cache(self) -> None:
         """Clear current cache."""
-        if self._network_cache is not None:
-            await self._network_cache.clear_cache()
-            self._cache_restored = False
+        async with self._cache_lock:
+            if self._network_cache is not None:
+                await self._network_cache.clear_cache()
+                self._cache_restored = False
 
     def stop(self) -> None:
         """Unload the network registry."""
