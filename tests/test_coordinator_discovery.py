@@ -3,19 +3,173 @@
 import asyncio
 from datetime import UTC, datetime
 from math import nan
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 from plugwise_usb import Stick
 from plugwise_usb.api import NodeEvent, NodeType
+from plugwise_usb.exceptions import StickError
 import plugwise_usb.network as network_module
 from plugwise_usb.network import StickNetwork
+import plugwise_usb.network.registry as registry_module
 from plugwise_usb.nodes import circle
 from plugwise_usb.nodes.circle_plus import PlugwiseCirclePlus
 import pytest
 
 MAC = "0123456789ABCDEF"
+LINKED_MAC = "FEDCBA9876543210"
+
+
+@pytest.mark.asyncio
+async def test_pair_starts_discovery_after_initially_offline_stick(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Refresh the coordinator, initialize its cache, and start discovery."""
+    controller = SimpleNamespace(
+        is_connected=True,
+        is_initialized=True,
+        mac_coordinator=None,
+        initialize_stick=AsyncMock(),
+        send=AsyncMock(),
+        get_node_details=AsyncMock(),
+    )
+
+    paired = False
+
+    async def pair(mac: str) -> bool:
+        nonlocal paired
+        assert mac == MAC
+        paired = True
+        return True
+
+    async def initialize() -> None:
+        if paired:
+            controller.mac_coordinator = MAC
+
+    controller.initialize_stick.side_effect = initialize
+    controller.pair_plus_device = AsyncMock(side_effect=pair)
+    stick = Stick(cache_enabled=True)
+    stick._controller = controller
+    stick.cache_folder = str(tmp_path / "cache")
+    assert not await stick.initialize(create_root_cache_folder=True)
+    assert stick._network is None
+
+    nodes = {
+        mac: SimpleNamespace(
+            load=AsyncMock(return_value=True),
+            is_loaded=True,
+            message_for_node=AsyncMock(),
+        )
+        for mac in (MAC, LINKED_MAC)
+    }
+
+    async def get_node_details(mac: str, ping_first: bool) -> tuple[Any, None]:
+        assert not ping_first
+        node_type = NodeType.CIRCLE_PLUS if mac == MAC else NodeType.CIRCLE
+        return SimpleNamespace(node_type=node_type), None
+
+    controller.get_node_details.side_effect = get_node_details
+    ping = AsyncMock(return_value=SimpleNamespace())
+    monkeypatch.setattr(network_module.NodePingRequest, "send", ping)
+    monkeypatch.setattr(
+        network_module, "get_plugwise_node", lambda mac, *_args: nodes[mac]
+    )
+    addresses = []
+
+    async def scan(request: Any) -> Any:
+        assert request.mac == MAC.encode()
+        addresses.append(request.network_address)
+        return SimpleNamespace(
+            network_address=request.network_address,
+            registered_mac=LINKED_MAC
+            if request.network_address == 5
+            else "FFFFFFFFFFFFFFFF",
+        )
+
+    monkeypatch.setattr(registry_module.CirclePlusScanRequest, "send", scan)
+    monkeypatch.setattr(registry_module, "CIRCLEPLUS_SCANREQUEST_QUICK", 0)
+    monkeypatch.setattr(StickNetwork, "_subscribe_to_protocol_events", Mock())
+    monkeypatch.setattr(StickNetwork, "_subscribe_to_node_events", AsyncMock())
+
+    assert await stick.plus_pair_request(MAC)
+    assert stick.mac_coordinator == MAC
+    assert controller.initialize_stick.await_count == 2
+    assert stick.network_discovered
+    assert stick.nodes[MAC] is nodes[MAC]
+    assert (tmp_path / "cache").is_dir()
+    assert stick._network._register._mac_nc == MAC.encode()
+    await asyncio.wait_for(stick._network._register._registration_task, timeout=2)
+    assert addresses == list(range(64))
+    assert stick.nodes[LINKED_MAC] is nodes[LINKED_MAC]
+    ping.assert_awaited_once()
+    assert controller.get_node_details.await_count == 2
+    for node in nodes.values():
+        node.load.assert_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", ["pair", "offline", "wrong_coordinator", "discovery"]
+)
+async def test_pair_reports_failure_before_or_after_pairing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: str
+) -> None:
+    """Do not report successful discovery when pairing or initialization fails."""
+    controller = SimpleNamespace(
+        is_connected=True,
+        is_initialized=True,
+        mac_coordinator=None,
+        initialize_stick=AsyncMock(),
+        pair_plus_device=AsyncMock(return_value=failure != "pair"),
+        send=AsyncMock(),
+    )
+
+    async def initialize() -> None:
+        if failure == "wrong_coordinator":
+            controller.mac_coordinator = "FEDCBA9876543210"
+        elif failure != "offline":
+            controller.mac_coordinator = MAC
+
+    controller.initialize_stick.side_effect = initialize
+    stick = Stick(cache_enabled=False)
+    stick._controller = controller
+    discover_nodes = AsyncMock(return_value=False)
+    monkeypatch.setattr(stick, "discover_nodes", discover_nodes)
+
+    assert not await stick.plus_pair_request(MAC)
+    if failure == "discovery":
+        discover_nodes.assert_awaited_once_with(load=True)
+    else:
+        discover_nodes.assert_not_awaited()
+    if failure != "pair":
+        assert "Pairing of Plus-device" in caplog.text
+        assert "succeeded" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_pair_logs_and_propagates_discovery_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Keep the successful pairing distinct from a later discovery exception."""
+    controller = SimpleNamespace(
+        is_connected=True,
+        is_initialized=True,
+        mac_coordinator=MAC,
+        initialize_stick=AsyncMock(),
+        pair_plus_device=AsyncMock(return_value=True),
+        send=AsyncMock(),
+    )
+    stick = Stick(cache_enabled=False)
+    stick._controller = controller
+    monkeypatch.setattr(
+        stick, "discover_nodes", AsyncMock(side_effect=StickError("unreachable"))
+    )
+
+    with pytest.raises(StickError, match="unreachable"):
+        await stick.plus_pair_request(MAC)
+    assert "succeeded, but discovery failed" in caplog.text
 
 
 @pytest.mark.asyncio

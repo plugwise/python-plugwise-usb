@@ -6,7 +6,7 @@ import importlib
 import logging
 import random
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -584,9 +584,12 @@ class TestStick:
             "send",
             send_network_info_with_node_specific,
         )
+        discover_nodes = AsyncMock(return_value=True)
+        monkeypatch.setattr(stick, "discover_nodes", discover_nodes)
 
         await asyncio.sleep(0.2)
         assert await stick.plus_pair_request("0098765432101234")
+        discover_nodes.assert_awaited_once_with(load=True)
         await asyncio.sleep(0.2)
 
         await stick.disconnect()

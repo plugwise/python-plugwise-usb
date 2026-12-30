@@ -14,7 +14,13 @@ from typing import Any, Final, TypeVar, cast
 
 from .api import NodeEvent, PlugwiseNode, StickEvent
 from .connection import StickController
-from .exceptions import MessageError, NodeError, StickError, SubscriptionError
+from .exceptions import (
+    MessageError,
+    NodeError,
+    PlugwiseException,
+    StickError,
+    SubscriptionError,
+)
 from .network import StickNetwork
 
 FuncT = TypeVar("FuncT", bound=Callable[..., Any])
@@ -63,6 +69,7 @@ class Stick:
         self._cache_enabled = cache_enabled
         self._port = port
         self._cache_folder: str = ""
+        self._create_root_cache_folder = False
 
     @property
     def cache_folder(self) -> str:
@@ -275,12 +282,50 @@ class Stick:
         )
 
     async def plus_pair_request(self, mac: str) -> bool:
-        """Send a pair request to a Plus device."""
-        return await self._controller.pair_plus_device(mac)
+        """Pair a Plus device and start network discovery.
+
+        Return False if pairing or initial discovery fails. Registry scanning
+        and any retries for failed node loads continue in the background.
+        """
+        if not await self._controller.pair_plus_device(mac):
+            return False
+
+        _LOGGER.info("Pairing of Plus-device %s succeeded; starting discovery", mac)
+        try:
+            if not await self.initialize(
+                create_root_cache_folder=self._create_root_cache_folder
+            ):
+                _LOGGER.warning(
+                    "Pairing of Plus-device %s succeeded, but the network is offline",
+                    mac,
+                )
+                return False
+            if self.mac_coordinator != mac:
+                _LOGGER.warning(
+                    "Pairing of Plus-device %s succeeded, but the Stick reports "
+                    "coordinator %s",
+                    mac,
+                    self.mac_coordinator,
+                )
+                return False
+            if not await self.discover_nodes(load=True):
+                _LOGGER.warning(
+                    "Pairing of Plus-device %s succeeded, but discovery or initial "
+                    "node loading failed",
+                    mac,
+                )
+                return False
+        except PlugwiseException:
+            _LOGGER.exception(
+                "Pairing of Plus-device %s succeeded, but discovery failed", mac
+            )
+            raise
+        return True
 
     @raise_not_connected
     async def initialize(self, create_root_cache_folder: bool = False) -> bool:
         """Initialize connection to USB-Stick."""
+        self._create_root_cache_folder = create_root_cache_folder
         await self._controller.initialize_stick()
         # Check if network is offline = StickInitShortResponse
         if self._controller.mac_coordinator is None:

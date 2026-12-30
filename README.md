@@ -39,6 +39,14 @@ You can add our `custom_component` repository to HACS, do note that we do not in
 
 See the [`plugwise_usb-beta`](https://github.com/plugwise/plugwise_usb-beta) repository for more info.
 
+### Pairing and discovery
+
+After pairing a Plus-device, `Stick.plus_pair_request` refreshes the Stick's
+network state and starts coordinator and node discovery. It returns `False` if
+the controller reports pairing failure or initial discovery does not succeed;
+pairing and discovery can also raise errors. A successful return does not mean
+the background registry scan has completed.
+
 ### Calibration fallback
 
 When a Circle or Circle+ returns `FFFFFFFF` for all four calibration fields,
