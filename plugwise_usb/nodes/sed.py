@@ -12,7 +12,7 @@ from typing import Any, Final
 from ..api import BatteryConfig, NodeEvent, NodeFeature, NodeType
 from ..connection import StickController
 from ..constants import MAX_UINT_2, MAX_UINT_4
-from ..exceptions import MessageError, NodeError
+from ..exceptions import MessageError, NodeError, PlugwiseException
 from ..messages.requests import NodeSleepConfigRequest
 from ..messages.responses import (
     NODE_AWAKE_RESPONSE_ID,
@@ -121,7 +121,8 @@ class NodeSED(PlugwiseBaseNode):
         if self._awake_subscription is not None:
             self._awake_subscription()
         if self._delayed_task is not None and not self._delayed_task.done():
-            await self._delayed_task
+            # Failures are logged by the done callback and must not block unloading
+            await gather(self._delayed_task, return_exceptions=True)
         await super().unload()
 
     async def initialize(self) -> None:
@@ -436,9 +437,7 @@ class NodeSED(PlugwiseBaseNode):
             ),
             self.save_cache(),
         ]
-        self._delayed_task = create_task(
-            self._run_awake_tasks(), name=f"Delayed update for {self._mac_in_str}"
-        )
+        self._start_awake_tasks()
         if response.awake_type == NodeAwakeResponseType.MAINTENANCE:
             self._last_awake_reason = "Maintenance"
             self._set_cache(CACHE_SED_AWAKE_REASON, "Maintenance")
@@ -463,6 +462,33 @@ class NodeSED(PlugwiseBaseNode):
 
         await gather(*tasks)
         return True
+
+    def _start_awake_tasks(self) -> None:
+        """Start the awake tasks, unless the previous run is still busy."""
+        if self._delayed_task is not None and not self._delayed_task.done():
+            _LOGGER.debug("Awake tasks of %s are still running", self.name)
+            return
+        self._delayed_task = create_task(
+            self._run_awake_tasks(), name=f"Delayed update for {self._mac_in_str}"
+        )
+        self._delayed_task.add_done_callback(self._report_awake_task_error)
+
+    def _report_awake_task_error(self, task: Task[None]) -> None:
+        """Log failures of the awake tasks, pending changes are retried next awake."""
+        if task.cancelled() or (error := task.exception()) is None:
+            return
+        if isinstance(error, PlugwiseException):
+            _LOGGER.warning(
+                "Awake tasks of %s failed, retrying at next awake: %s",
+                self._mac_in_str,
+                error,
+            )
+            return
+        _LOGGER.error(
+            "Unexpected error in awake tasks of %s",
+            self._mac_in_str,
+            exc_info=error,
+        )
 
     async def update_ping_at_awake(self) -> None:
         """Get ping statistics."""

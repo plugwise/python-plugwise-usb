@@ -2199,7 +2199,9 @@ class TestStick:
         assert test_sed.sleep_duration == 120
 
     @pytest.mark.asyncio
-    async def test_scan_node(self, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0915
+    async def test_scan_node(  # noqa: PLR0915
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
         """Testing properties of scan."""
 
         def fake_cache(dummy: object, setting: str) -> str | None:  # noqa: PLR0911 PLR0912
@@ -2318,7 +2320,6 @@ class TestStick:
         await asyncio.wait_for(asyncio.shield(test_scan._delayed_task), timeout=2)
         assert not test_scan.motion_config.dirty
         assert test_scan.reset_timer == 25
-        assert test_scan.motion_config.reset_timer == 25
 
         # test motion daylight mode
         assert not test_scan.daylight_mode
@@ -2372,6 +2373,40 @@ class TestStick:
         assert (
             test_scan.motion_config.sensitivity_level == pw_api.MotionSensitivity.HIGH
         )
+
+        # Unanswered config is logged and retried at the next awake
+        async def send_timeout(*args: object, **kwargs: object) -> None:
+            raise pw_exceptions.StickError("No response received")
+
+        assert await test_scan.set_motion_reset_timer(30)
+        awake_response5 = pw_responses.NodeAwakeResponse()
+        awake_response5.deserialize(
+            construct_message(b"004F555555555555555500", b"FFFE")
+        )
+        awake_response5.timestamp = awake_response4.timestamp + td(
+            seconds=pw_sed.AWAKE_RETRY + 1
+        )
+        with monkeypatch.context() as patched:
+            patched.setattr(test_scan, "_send", send_timeout)
+            await test_scan._awake_response(awake_response5)  # pylint: disable=protected-access
+            assert test_scan._delayed_task is not None  # pylint: disable=protected-access
+            await asyncio.wait([test_scan._delayed_task], timeout=2)  # pylint: disable=protected-access
+            await asyncio.sleep(0)
+        assert "failed, retrying at next awake" in caplog.text
+        assert test_scan.motion_config.dirty
+
+        awake_response6 = pw_responses.NodeAwakeResponse()
+        awake_response6.deserialize(
+            construct_message(b"004F555555555555555500", b"FFFE")
+        )
+        awake_response6.timestamp = awake_response5.timestamp + td(
+            seconds=pw_sed.AWAKE_RETRY + 1
+        )
+        mock_stick_controller.append_response(scan_config_accepted)
+        await test_scan._awake_response(awake_response6)  # pylint: disable=protected-access
+        await asyncio.wait_for(asyncio.shield(test_scan._delayed_task), timeout=2)  # pylint: disable=protected-access
+        assert not test_scan.motion_config.dirty
+        await test_scan.unload()
 
         # scan with cache enabled
         mock_stick_controller.clear_responses()

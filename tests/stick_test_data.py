@@ -1387,6 +1387,11 @@ PARTLY_RESPONSE_MESSAGES = {
         b"000000C1",  # Success ack
         b"0000" + b"00D7" + b"4444444444444444",  # msg_id, ClockAccepted, mac
     ),
+    b"\x05\x05\x03\x0301015555555555555555": (
+        "Scan configuration ack 5555555555555555",
+        b"000000C1",  # Success ack
+        b"0100" + b"5555555555555555" + b"00BE",  # msg_id, mac, ScanConfigAccepted
+    ),
 }
 
 SECOND_RESPONSE_MESSAGES = {
