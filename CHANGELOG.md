@@ -4,6 +4,7 @@
 
 - PR [405](https://github.com/plugwise/python-plugwise-usb/pull/405): Try adding plus-device pairing (untested!!)
 - Plus-device pairing: retry up to 5 times until the Stick reports the Plus-device, and set the internal clock of the paired Plus-device
+- Add unpairing of the Stick from its network
 - Fix Circle+ real-time clock synchronization acknowledgement
 - Log failed updates of awake battery powered nodes and retry at the next awake
 - Add async cache reconfiguration to safely drain pending saves before changing cache settings

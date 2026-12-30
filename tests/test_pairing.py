@@ -519,6 +519,41 @@ class TestStick:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
+        ("online_rounds", "succeeds"),
+        [([False], True), ([True, None, False], True), ([True] * 5, False)],
+    )
+    async def test_unpair_stick(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        online_rounds: list[bool | None],
+        succeeds: bool,
+    ) -> None:
+        """Repeat until the Stick confirms the network is offline."""
+        controller = pw_connection.StickController()
+        controller._is_initialized = True  # noqa: SLF001
+        controller._network_online = True  # noqa: SLF001
+        rounds = iter(online_rounds)
+
+        async def init_round() -> tuple[None, bool, Any, None]:
+            online = next(rounds)
+            response = None
+            if online is not None:
+                response = MagicMock(network_online=online)
+            return None, False, response, None
+
+        monkeypatch.setattr(controller, "_network_info_init_round", init_round)
+
+        if succeeds:
+            await controller.unpair_stick()
+        else:
+            with pytest.raises(pw_exceptions.NodeError, match="Unpairing failed"):
+                await controller.unpair_stick()
+
+        assert controller._network_online is not succeeds  # noqa: SLF001
+        assert next(rounds, "done") == "done"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
         ("ack_id", "expected"),
         [(b"00D7", True), (b"00E7", False), (None, False)],
     )

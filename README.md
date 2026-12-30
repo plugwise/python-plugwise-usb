@@ -48,6 +48,10 @@ the controller reports pairing failure or initial discovery does not succeed;
 pairing and discovery can also raise errors. A successful return does not mean
 the background registry scan has completed.
 
+`Stick.plus_unpair_request` resets the Stick until it reports that its network is
+offline, and raises `NodeError` otherwise. The Plus-device is not reset: reset it
+manually (3-3-3-3-3-8-3 seconds) before pairing it again.
+
 ### Cache configuration
 
 Set `stick.cache_folder` and `stick.cache_enabled` before initialization. After

@@ -307,6 +307,16 @@ class Stick:
             self._port,
         )
 
+    @raise_not_connected
+    @raise_not_initialized
+    async def plus_unpair_request(self) -> None:
+        """Unpair the Stick from its network.
+
+        The Plus-device is not reset. Raises NodeError when unpairing fails.
+        """
+        await self._controller.unpair_stick()
+        _LOGGER.info("The Stick has been unpaired")
+
     async def plus_pair_request(self, mac: str) -> bool:
         """Pair a Plus device and start network discovery.
 

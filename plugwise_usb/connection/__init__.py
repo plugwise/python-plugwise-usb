@@ -315,28 +315,12 @@ class StickController:
                 attempt + 1,
                 PAIR_PLUS_MAX_ATTEMPTS,
             )
-            info_request = StickNetworkInfoPairingRequest(self.send)
             (
-                node_specific_future,
-                unsubscribe,
-            ) = await self._subscribe_to_node_specific_response(info_request)
-            try:
-                try:
-                    first_response = await info_request.send_pairing()
-                    last_sent_at = info_request.last_sent_at
-                    if first_response is None:
-                        received_node_specific = False
-                    else:
-                        try:
-                            await asyncio.wait_for(node_specific_future, NODE_TIME_OUT)
-                            received_node_specific = True
-                        except TimeoutError:
-                            received_node_specific = False
-                    init_response = await StickInitRequest(self.send).send()
-                except MessageError as exc:
-                    raise NodeError(f"Pairing failed: {exc}") from exc
-            finally:
-                unsubscribe()
+                first_response,
+                received_node_specific,
+                init_response,
+                last_sent_at,
+            ) = await self._network_info_init_round()
 
             if not received_node_specific:
                 missing_response = "NodeSpecificResponse"
@@ -350,6 +334,69 @@ class StickController:
                 return
 
         raise NodeError(f"Pairing failed, {missing_response} was not received")
+
+    async def _network_info_init_round(
+        self,
+    ) -> tuple[
+        StickNetworkInfoResponse | NodeSpecificResponse | None,
+        bool,
+        StickInitResponse | StickInitShortResponse | None,
+        float | None,
+    ]:
+        """Send 0001, wait for the matching 0003 and send 000A.
+
+        Returns the first reply to 0001, whether the 0003 was received,
+        the reply to 000A and the time the 0001 was sent.
+        """
+        info_request = StickNetworkInfoPairingRequest(self.send)
+        (
+            node_specific_future,
+            unsubscribe,
+        ) = await self._subscribe_to_node_specific_response(info_request)
+        try:
+            first_response = await info_request.send_pairing()
+            received_node_specific = False
+            if first_response is not None:
+                try:
+                    await asyncio.wait_for(node_specific_future, NODE_TIME_OUT)
+                    received_node_specific = True
+                except TimeoutError:
+                    pass
+            init_response = await StickInitRequest(self.send).send()
+        except MessageError as exc:
+            raise NodeError(f"Pairing failed: {exc}") from exc
+        finally:
+            unsubscribe()
+        return (
+            first_response,
+            received_node_specific,
+            init_response,
+            info_request.last_sent_at,
+        )
+
+    async def unpair_stick(self) -> None:
+        """Repeat 0001 and 000A until the Stick reports the network offline.
+
+        This only resets the Stick, the Plus-device must be reset manually.
+        """
+        loop = asyncio.get_running_loop()
+        last_sent_at: float | None = None
+        for attempt in range(PAIR_PLUS_MAX_ATTEMPTS):
+            if last_sent_at is not None:
+                remaining_delay = PAIR_PLUS_NETWORK_INFO_DELAY - (
+                    loop.time() - last_sent_at
+                )
+                if remaining_delay > 0:
+                    await asyncio.sleep(remaining_delay)
+            _LOGGER.debug(
+                "Unpairing attempt %s of %s", attempt + 1, PAIR_PLUS_MAX_ATTEMPTS
+            )
+            _, _, init_response, last_sent_at = await self._network_info_init_round()
+            if init_response is not None and not init_response.network_online:
+                self._network_online = False
+                return
+
+        raise NodeError("Unpairing failed, the Stick still reports a network")
 
     async def set_plus_device_clock(self, mac: str) -> bool:
         """Set the internal clock of a newly paired Plus-device."""
