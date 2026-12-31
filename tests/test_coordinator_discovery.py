@@ -731,6 +731,42 @@ async def test_cancelled_circle_plus_initialization_can_be_retried(
 
 
 @pytest.mark.asyncio
+async def test_concurrent_initialization_waits_for_cache_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Concurrent callers must not report success before the cache is saved."""
+    controller = SimpleNamespace(send=AsyncMock(), subscribe_to_messages=AsyncMock())
+    node = circle.PlugwiseCircle(MAC, NodeType.CIRCLE, controller, AsyncMock())
+    node._loaded = True
+    node._calibration = Mock()
+    node._node_cache.update_state("test", "value")
+    node._clock_synchronize_task = Mock(done=Mock(return_value=False))
+    monkeypatch.setattr(node, "clock_synchronize", AsyncMock(return_value=True))
+    monkeypatch.setattr(node, "skip_update", Mock(return_value=False))
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def save_cache(**kwargs: bool) -> None:
+        if not started.is_set():
+            started.set()
+            await finish.wait()
+            raise CacheError("disk full")
+
+    monkeypatch.setattr(node, "save_cache", save_cache)
+    first = asyncio.create_task(node.initialize())
+    await asyncio.wait_for(started.wait(), timeout=2)
+    second = asyncio.create_task(node.initialize())
+    await asyncio.sleep(0)
+    assert not second.done()
+    finish.set()
+
+    with pytest.raises(CacheError):
+        await first
+    assert await second
+    assert node.initialized
+
+
+@pytest.mark.asyncio
 async def test_concurrent_circle_plus_loads_wait_for_initialization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

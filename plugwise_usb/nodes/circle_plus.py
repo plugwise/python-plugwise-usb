@@ -96,7 +96,7 @@ class PlugwiseCirclePlus(PlugwiseCircle):
 
     async def initialize(self) -> bool:
         """Initialize node."""
-        if not self._initialized and not await super().initialize():
+        if not await super().initialize():
             return False
         await self._set_time_broadcast_interval()
         return True

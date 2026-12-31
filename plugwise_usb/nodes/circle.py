@@ -157,6 +157,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
         # Clock
         self._clock_synchronize_task: Task[None] | None = None
         self._schedule_lock = Lock()
+        self._initialize_lock = Lock()
         # Relay
         self._relay_lock: RelayLock = RelayLock()
         self._relay_state: RelayState = RelayState()
@@ -1111,6 +1112,12 @@ class PlugwiseCircle(PlugwiseBaseNode):
     @raise_not_loaded
     async def initialize(self) -> bool:
         """Initialize node."""
+        # _initialized is set before the cache is flushed, so concurrent callers must wait
+        async with self._initialize_lock:
+            return await self._initialize()
+
+    async def _initialize(self) -> bool:
+        """Initialize node while holding the initialize lock."""
         if self._initialized:
             _LOGGER.debug("Already initialized node %s", self._mac_in_str)
             return True

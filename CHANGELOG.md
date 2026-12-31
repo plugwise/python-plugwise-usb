@@ -10,7 +10,7 @@
   - Log failed updates of awake battery powered nodes and retry at the next awake
   - Add async cache reconfiguration to safely drain pending saves before changing cache settings
   - Discard the old network and its cache after unpairing or a coordinator change, and do not discover nodes while the Stick has no network
-  - Require 16 character MACs, and retry Circles which failed to initialize
+  - Require 16 character MACs, retry Circles which failed to initialize, and do not report a Circle as initialized before its cache is saved
   - Clean up the network and connection when writing the cache fails
 
 ## v0.48.0 - 2026-12-05
