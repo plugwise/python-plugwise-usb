@@ -767,6 +767,28 @@ async def test_concurrent_initialization_waits_for_cache_flush(
 
 
 @pytest.mark.asyncio
+async def test_circle_plus_loaded_subscriber_can_call_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A LOADED subscriber calling load() must not deadlock or repeat the event."""
+    controller = SimpleNamespace(send=AsyncMock(), subscribe_to_messages=AsyncMock())
+    events: list[bool] = []
+
+    async def loaded_callback(event: NodeEvent, mac: str) -> None:
+        events.append(await node.load())
+
+    node = PlugwiseCirclePlus(MAC, NodeType.CIRCLE_PLUS, controller, loaded_callback)
+    node._available = True
+    monkeypatch.setattr(
+        node, "node_info_update", AsyncMock(return_value=node.node_info)
+    )
+    monkeypatch.setattr(node, "initialize", AsyncMock(return_value=True))
+
+    assert await asyncio.wait_for(node.load(), timeout=2)
+    assert events == [True]
+
+
+@pytest.mark.asyncio
 async def test_concurrent_circle_plus_loads_wait_for_initialization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

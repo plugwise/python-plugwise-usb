@@ -55,12 +55,16 @@ class PlugwiseCirclePlus(PlugwiseCircle):
     async def load(self) -> bool:
         """Load and activate Circle+ node features."""
         async with self._load_lock:
-            return await self._load()
+            if self._loaded:
+                return True
+            if not await self._load():
+                return False
+        # Notify outside the lock, so subscribers can call load() without deadlocking
+        await self._loaded_callback(NodeEvent.LOADED, self.mac)
+        return True
 
     async def _load(self) -> bool:
         """Load the node while holding the load lock."""
-        if self._loaded:
-            return True
         cache_loaded = False
         if self._cache_enabled:
             _LOGGER.debug("Loading Circle+ node %s from cache", self._mac_in_str)
@@ -91,7 +95,6 @@ class PlugwiseCirclePlus(PlugwiseCircle):
             if not initialized:
                 self._loaded = False
 
-        await self._loaded_callback(NodeEvent.LOADED, self.mac)
         return True
 
     async def initialize(self) -> bool:
