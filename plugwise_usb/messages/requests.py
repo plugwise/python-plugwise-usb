@@ -38,6 +38,7 @@ from ..messages.responses import (
     NodeSpecificResponse,
     PlugwiseResponse,
     StickInitResponse,
+    StickInitShortResponse,
     StickNetworkInfoResponse,
     StickResponse,
     StickResponseType,
@@ -62,6 +63,7 @@ class PlugwiseRequest(PlugwiseMessage):
 
     _reply_identifier: bytes | None = b"0000"
     _reply_identifier_2: bytes | None = None
+    _reply_contains_mac: bool = True
 
     def __init__(
         self,
@@ -77,6 +79,7 @@ class PlugwiseRequest(PlugwiseMessage):
         self._send_fn = send_fn
         self._max_retries: int = MAX_RETRIES
         self._loop = get_running_loop()
+        self._last_sent_at: float | None = None
         self._response: PlugwiseResponse | None = None
         self._stick_subscription_fn: (
             Callable[
@@ -145,6 +148,15 @@ class PlugwiseRequest(PlugwiseMessage):
             )
         self._seq_id = seq_id
 
+    @property
+    def last_sent_at(self) -> float | None:
+        """Return the event-loop time when this request was last sent."""
+        return self._last_sent_at
+
+    def mark_sent(self) -> None:
+        """Record the time this request is sent to the transport."""
+        self._last_sent_at = self._loop.time()
+
     async def subscribe_to_response(
         self,
         stick_subscription_fn: Callable[
@@ -183,7 +195,7 @@ class PlugwiseRequest(PlugwiseMessage):
         )
         self._unsubscribe_node_response = await node_subscription_fn(
             self.process_node_response,
-            self._mac,
+            self._mac if self._reply_contains_mac else None,
             reply_identifiers,
             self._seq_id,
         )
@@ -363,8 +375,18 @@ class StickNetworkInfoRequest(PlugwiseRequest):
     _identifier = b"0001"
     _reply_identifier = b"0002"
 
+    def __init__(
+        self,
+        send_fn: Callable[[PlugwiseRequest, bool], Awaitable[PlugwiseResponse | None]],
+    ) -> None:
+        """Initialize StickInitRequest message object."""
+        super().__init__(send_fn, None)
+        self._max_retries = 1
+
     async def send(self) -> StickNetworkInfoResponse | None:
         """Send request."""
+        if self._send_fn is None:
+            raise MessageError("Send function missing")
         result = await self._send_request()
         if isinstance(result, StickNetworkInfoResponse):
             return result
@@ -372,6 +394,26 @@ class StickNetworkInfoRequest(PlugwiseRequest):
             return None
         raise MessageError(
             f"Invalid response message. Received {result.__class__.__name__}, expected StickNetworkInfoResponse"
+        )
+
+
+class StickNetworkInfoPairingRequest(StickNetworkInfoRequest):
+    """Wait for either response to a network information request during pairing."""
+
+    _reply_identifier_2 = b"0003"
+
+    async def send_pairing(
+        self,
+    ) -> StickNetworkInfoResponse | NodeSpecificResponse | None:
+        """Return the first network information or node-specific response."""
+        result = await self._send_request()
+        if result is None or isinstance(
+            result, (StickNetworkInfoResponse, NodeSpecificResponse)
+        ):
+            return result
+        raise MessageError(
+            f"Invalid response message. Received {result.__class__.__name__}, "
+            "expected StickNetworkInfoResponse or NodeSpecificResponse"
         )
 
 
@@ -384,6 +426,19 @@ class CirclePlusConnectRequest(PlugwiseRequest):
 
     _identifier = b"0004"
     _reply_identifier = b"0005"
+    _reply_contains_mac = False
+
+    def __init__(
+        self,
+        send_fn: Callable[[PlugwiseRequest, bool], Awaitable[PlugwiseResponse | None]],
+        mac: bytes | None,
+        special_id: bytes = b"0001",
+    ) -> None:
+        """Initialize CirclePlusConnectRequest message object."""
+        super().__init__(send_fn, mac)
+        if len(special_id) != 4:
+            raise MessageError("CirclePlus special ID must contain four bytes")
+        self._special_id = special_id
 
     async def send(self) -> CirclePlusConnectResponse | None:
         """Send request."""
@@ -399,14 +454,16 @@ class CirclePlusConnectRequest(PlugwiseRequest):
     # This message has an exceptional format and therefore
     # need to override the serialize method
     def serialize(self) -> bytes:
-        """Convert message to serialized list of bytes."""
-        # This command has
-        # args: byte
-        # key, byte
-        # network info.index, ulong
-        # network key = 0
-        args = b"00000000000000000000"
-        msg: bytes = self._identifier + args
+        """Convert message to serialized list of bytes.
+
+        Parameters
+        ----------
+         - special_id: byte - observed sequence with retry: b"0001", B"0101",
+         - and args: byte.
+
+        """
+        args = b"0000000000000000"
+        msg: bytes = self._identifier + self._special_id + args
         if self._mac is not None:
             msg += self._mac
         checksum = self.calculate_checksum(msg)
@@ -523,7 +580,7 @@ class StickInitRequest(PlugwiseRequest):
     """Initialize USB-Stick.
 
     Supported protocols : 1.0, 2.0
-    Response message    : StickInitResponse
+    Response message    : StickInitResponse or StickInitShortResponse
     """
 
     _identifier = b"000A"
@@ -537,17 +594,17 @@ class StickInitRequest(PlugwiseRequest):
         super().__init__(send_fn, None)
         self._max_retries = 1
 
-    async def send(self) -> StickInitResponse | None:
+    async def send(self) -> StickInitResponse | StickInitShortResponse | None:
         """Send request."""
         if self._send_fn is None:
             raise MessageError("Send function missing")
         result = await self._send_request()
-        if isinstance(result, StickInitResponse):
+        if isinstance(result, (StickInitResponse, StickInitShortResponse)):
             return result
         if result is None:
             return None
         raise MessageError(
-            f"Invalid response message. Received {result.__class__.__name__}, expected StickInitResponse"
+            f"Invalid response message. Received {result.__class__.__name__}, expected StickInitResponse/StickInitShortResponse"
         )
 
 
@@ -560,6 +617,7 @@ class NodeImagePrepareRequest(PlugwiseRequest):
 
     _identifier = b"000B"
     _reply_identifier = b"0003"
+    _reply_contains_mac = False
 
     async def send(self) -> NodeSpecificResponse | None:
         """Send request."""
@@ -737,15 +795,19 @@ class CircleClockSetRequest(PlugwiseRequest):
     _identifier = b"0016"
 
     # pylint: disable=too-many-arguments
-    def __init__(
+    def __init__(  # noqa: PLR0913 PLR0917
         self,
         send_fn: Callable[[PlugwiseRequest, bool], Awaitable[PlugwiseResponse | None]],
         mac: bytes,
         dt: datetime,
         protocol_version: float,
         reset: bool = False,
+        iso_weekday: bool = False,
     ) -> None:
-        """Initialize CircleLogDataRequest message object."""
+        """Initialize CircleLogDataRequest message object.
+
+        iso_weekday numbers the days from Monday = 1, as Plugwise Source does.
+        """
         super().__init__(send_fn, mac)
         self.priority = Priority.HIGH
         if protocol_version < 2.0:
@@ -760,7 +822,7 @@ class CircleClockSetRequest(PlugwiseRequest):
         )
         this_date = DateTime(dt.year, dt.month, month_minutes)
         this_time = Time(dt.hour, dt.minute, dt.second)
-        day_of_week = Int(dt.weekday(), 2)
+        day_of_week = Int(dt.isoweekday() if iso_weekday else dt.weekday(), 2)
         if reset:
             self._args += [
                 this_date,
@@ -964,6 +1026,38 @@ class CirclePlusRealTimeClockSetRequest(PlugwiseRequest):
         day_of_week = Int(dt.weekday(), 2)
         this_date = RealClockDate(dt.day, dt.month, dt.year)
         self._args += [this_time, day_of_week, this_date]
+
+    async def send(self) -> NodeResponse | None:
+        """Send request."""
+        result = await self._send_request()
+        if isinstance(result, NodeResponse):
+            return result
+        if result is None:
+            return None
+        raise MessageError(
+            f"Invalid response message. Received {result.__class__.__name__}, expected NodeResponse"
+        )
+
+
+class CirclePlusTimeBroadcastIntervalRequest(PlugwiseRequest):
+    """Set the interval at which the Circle+ broadcasts the time.
+
+    Supported protocols : 1.0, 2.0
+    Response message    : NodeResponse
+    """
+
+    _identifier = b"004A"
+
+    def __init__(
+        self,
+        send_fn: Callable[[PlugwiseRequest, bool], Awaitable[PlugwiseResponse | None]],
+        mac: bytes,
+        interval: int,
+        enabled: bool,
+    ):
+        """Initialize CirclePlusTimeBroadcastIntervalRequest message object."""
+        super().__init__(send_fn, mac)
+        self._args += [Int(interval, 2), Int(int(enabled), 2)]
 
     async def send(self) -> NodeResponse | None:
         """Send request."""
@@ -1530,8 +1624,7 @@ class CircleRelayInitStateRequest(PlugwiseRequest):
     """Get or set initial relay state after power-up of Circle.
 
     Supported protocols : 2.6
-    Response message    : NodeAckResponse for set
-                        : CircleRelayInitStateResponse for get
+    Response message    : CircleRelayInitStateResponse or NodeAckResponse
     """
 
     _identifier = b"0138"  # PWCircleGetSetInitialRelaisStateRequestV2_6
@@ -1548,9 +1641,12 @@ class CircleRelayInitStateRequest(PlugwiseRequest):
         """Initialize CircleRelayInitStateRequest message object."""
         super().__init__(send_fn, mac)
         self.priority = Priority.LOW
-        self.set_or_get = Int(1 if configure else 0, length=2)
+        # The protocol parameter is IS_GET: GET -> 01, SET -> 00.
+        self.set_or_get = Int(0 if configure else 1, length=2)
         self.relay = Int(1 if relay_state else 0, length=2)
-        self._args += [self.set_or_get, self.relay]
+        self._args = [self.set_or_get]
+        if configure:
+            self._args.append(self.relay)
 
     async def send(self) -> CircleRelayInitStateResponse | NodeAckResponse | None:
         """Send request."""

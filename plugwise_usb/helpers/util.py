@@ -12,18 +12,11 @@ crc_fun = crcmod.mkCrcFun(0x11021, rev=False, initCrc=0x0000, xorOut=0x0000)
 
 
 def validate_mac(mac: str) -> bool:
-    """Validate the supplied string is in a MAC address format."""
+    """Validate the supplied string is a 16-character Zigbee MAC address."""
     try:
-        if not re.match("^[A-F0-9]+$", mac):
-            return False
+        return re.fullmatch("[A-F0-9]{16}", mac) is not None
     except TypeError:
         return False
-
-    try:
-        _ = int(mac, 16)
-    except ValueError:
-        return False
-    return True
 
 
 def version_to_model(version: str | None) -> tuple[str | None, str]:

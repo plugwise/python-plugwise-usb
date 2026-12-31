@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.49.0
+
+- PR [405](https://github.com/plugwise/python-plugwise-usb/pull/405): Adding plus-device pairing and other updates and fixes:
+  - Plus-device pairing: retry up to 5 times until the Stick reports the Plus-device, and set the internal clock of the paired Plus-device
+  - Add unpairing of the Stick from its network
+  - Fix Circle+ real-time clock synchronization acknowledgement
+  - Enable the time broadcast of the Circle+ (`004A` with Ack `00F1`) each time it loads, as Plugwise Source does
+  - Log failed updates of awake battery powered nodes and retry at the next awake
+  - Add async cache reconfiguration to safely drain pending saves before changing cache settings
+  - Discard the old network and its cache after unpairing or a coordinator change, and do not discover nodes while the Stick has no network
+  - Require 16 character MACs, retry Circles which failed to initialize, and do not report a Circle as initialized before its cache is saved
+  - Do not drop a response as duplicate when the Stick reuses a sequence ID, which could fail pairing
+  - Clean up the network and connection when writing the cache fails
+
 ## v0.48.0 - 2026-12-05
 
 PR [517](https://github.com/plugwise/python-plugwise-usb/pull/517): Add internal schedule control for Plugwise Circle(+) and Stealth devices, a contibution by @blb4github
@@ -31,7 +45,7 @@ PR [422](https://github.com/plugwise/python-plugwise-usb/pull/422): Add missing 
 ## v0.47.3 - 2026-03-04
 
 - PR [418](https://github.com/plugwise/python-plugwise-usb/pull/418): Improve raise-message for better debugging
-- PR [405](https://github.com/plugwise/python-plugwise-usb/pull/405): Fix recent Ruff errors
+- PR [409](https://github.com/plugwise/python-plugwise-usb/pull/409): Fix recent Ruff errors
 
 ## v0.47.2 - 2026-01-29
 

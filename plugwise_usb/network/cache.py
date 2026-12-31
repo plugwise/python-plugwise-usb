@@ -18,11 +18,17 @@ class NetworkRegistrationCache(PlugwiseCache):
         """Initialize NetworkCache class."""
         super().__init__(_NETWORK_CACHE_FILE_NAME, cache_root_dir)
         self._nodetypes: dict[str, NodeType] = {}
+        self._dirty = False
 
     @property
     def nodetypes(self) -> dict[str, NodeType]:
         """Cached network information."""
         return self._nodetypes
+
+    def copy_from(self, other: NetworkRegistrationCache) -> None:
+        """Preserve network state and pending changes during reconfiguration."""
+        self._nodetypes.update(other._nodetypes)
+        self._dirty = bool(self._nodetypes) or other._dirty
 
     async def save_cache(self) -> None:
         """Save the node information to file."""
@@ -32,14 +38,17 @@ class NetworkRegistrationCache(PlugwiseCache):
             if node_type.value > 1
         }
         _LOGGER.debug("Save NodeTypes for %s Nodes", len(cache_data_to_save))
+        self._dirty = True
         await self.write_cache(
             cache_data_to_save, rewrite=True
         )  # Make sure the cache-contents is actual
+        self._dirty = False
 
     async def clear_cache(self) -> None:
         """Clear current cache."""
         self._nodetypes = {}
         await self.delete_cache()
+        self._dirty = False
 
     async def restore_cache(self) -> None:
         """Load the previously stored information."""
@@ -70,6 +79,7 @@ class NetworkRegistrationCache(PlugwiseCache):
                 mac,
                 str(node_type),
             )
+        self._dirty = False
 
     async def update_nodetype(self, mac: str, node_type: NodeType | None) -> None:
         """Save node information in cache."""
@@ -77,6 +87,8 @@ class NetworkRegistrationCache(PlugwiseCache):
             return
         if (current_node_type := self._nodetypes.get(mac)) is not None:
             if current_node_type == node_type:
+                if self._dirty:
+                    await self.save_cache()
                 return
             _LOGGER.warning(
                 "Cache contained mismatched NodeType %s replacing with %s",
@@ -100,7 +112,10 @@ class NetworkRegistrationCache(PlugwiseCache):
                 new_nodetypes[mac] = node_type
 
         if new_nodetypes == self._nodetypes:
-            _LOGGER.debug("prune_cache: no changes; skipping save")
+            if self._dirty:
+                await self.save_cache()
+            else:
+                _LOGGER.debug("prune_cache: no changes; skipping save")
             return
         self._nodetypes = new_nodetypes
         await self.save_cache()

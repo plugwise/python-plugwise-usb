@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import wraps
 import logging
-from math import ceil
+from math import ceil, isfinite
 import random
 from typing import Any, Final, TypeVar, cast
 
@@ -22,6 +22,7 @@ from ..api import (
     NodeType,
     PowerStatistics,
     RelayConfig,
+    RelayInitState,
     RelayLock,
     RelayState,
 )
@@ -50,6 +51,7 @@ from ..messages.requests import (
 )
 from ..messages.responses import (
     CircleRelayInitStateResponse,
+    NodeAckResponse,
     NodeAckResponseType,
     NodeInfoResponse,
     NodeResponseType,
@@ -155,6 +157,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
         # Clock
         self._clock_synchronize_task: Task[None] | None = None
         self._schedule_lock = Lock()
+        self._initialize_lock = Lock()
         # Relay
         self._relay_lock: RelayLock = RelayLock()
         self._relay_state: RelayState = RelayState()
@@ -270,12 +273,26 @@ class PlugwiseCircle(PlugwiseBaseNode):
             await self._available_update_state(False)
             return False
         await self._available_update_state(True, calibration_response.timestamp)
-        await self._calibration_update_state(
+        if calibration_response.all_ff:
+            _LOGGER.warning(
+                "No usable energy calibration for %s; using approximate "
+                "uncalibrated power and energy values",
+                self.name,
+            )
+            return await self._calibration_update_state(
+                1.0, 0.0, 0.0, 0.0, save_to_cache=False
+            )
+        if not await self._calibration_update_state(
             calibration_response.gain_a,
             calibration_response.gain_b,
             calibration_response.off_noise,
             calibration_response.off_tot,
-        )
+        ):
+            _LOGGER.warning(
+                "Received invalid energy calibration information for %s",
+                self.name,
+            )
+            return False
         _LOGGER.debug(
             "Updating energy calibration for %s succeeded",
             self._mac_in_str,
@@ -288,14 +305,20 @@ class PlugwiseCircle(PlugwiseBaseNode):
         cal_gain_b: float | None = None
         cal_noise: float | None = None
         cal_tot: float | None = None
-        if (gain_a := self._get_cache(CACHE_CALIBRATION_GAIN_A)) is not None:
-            cal_gain_a = float(gain_a)
-        if (gain_b := self._get_cache(CACHE_CALIBRATION_GAIN_B)) is not None:
-            cal_gain_b = float(gain_b)
-        if (noise := self._get_cache(CACHE_CALIBRATION_NOISE)) is not None:
-            cal_noise = float(noise)
-        if (tot := self._get_cache(CACHE_CALIBRATION_TOT)) is not None:
-            cal_tot = float(tot)
+        try:
+            if (gain_a := self._get_cache(CACHE_CALIBRATION_GAIN_A)) is not None:
+                cal_gain_a = float(gain_a)
+            if (gain_b := self._get_cache(CACHE_CALIBRATION_GAIN_B)) is not None:
+                cal_gain_b = float(gain_b)
+            if (noise := self._get_cache(CACHE_CALIBRATION_NOISE)) is not None:
+                cal_noise = float(noise)
+            if (tot := self._get_cache(CACHE_CALIBRATION_TOT)) is not None:
+                cal_tot = float(tot)
+        except ValueError:
+            _LOGGER.warning(
+                "Invalid energy calibration value in cache for %s", self.name
+            )
+            return False
 
         # Restore calibration
         result = await self._calibration_update_state(
@@ -303,7 +326,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
             cal_gain_b,
             cal_noise,
             cal_tot,
-            load_from_cache=True,
+            save_to_cache=False,
         )
         if result:
             _LOGGER.debug(
@@ -322,17 +345,19 @@ class PlugwiseCircle(PlugwiseBaseNode):
         gain_b: float | None,
         off_noise: float | None,
         off_tot: float | None,
-        load_from_cache: bool = False,
+        save_to_cache: bool = True,
     ) -> bool:
         """Process new energy calibration settings. Returns True if successful."""
         if gain_a is None or gain_b is None or off_noise is None or off_tot is None:
+            return False
+        if not all(isfinite(value) for value in (gain_a, gain_b, off_noise, off_tot)):
             return False
         self._calibration = EnergyCalibration(
             gain_a=gain_a, gain_b=gain_b, off_noise=off_noise, off_tot=off_tot
         )
         # Forward calibration config to energy collection
         self._energy_counters.calibration = self._calibration
-        if self._cache_enabled and not load_from_cache:
+        if self._cache_enabled and save_to_cache:
             self._set_cache(CACHE_CALIBRATION_GAIN_A, gain_a)
             self._set_cache(CACHE_CALIBRATION_GAIN_B, gain_b)
             self._set_cache(CACHE_CALIBRATION_NOISE, off_noise)
@@ -989,10 +1014,13 @@ class PlugwiseCircle(PlugwiseBaseNode):
         _LOGGER.warning("Failed to sync the clock of %s", self.name)
         return False
 
-    async def load(self) -> None:
-        """Load and activate Circle node features."""
+    async def load(self) -> bool:
+        """Load and activate Circle node features.
+
+        Return False when initialization failed, so it gets retried.
+        """
         if self._loaded:
-            return
+            return await self._try_initialize()
 
         if self._cache_enabled:
             _LOGGER.debug("Loading Circle node %s from cache", self._mac_in_str)
@@ -1017,7 +1045,15 @@ class PlugwiseCircle(PlugwiseBaseNode):
 
         self._setup_protocol(CIRCLE_FIRMWARE_SUPPORT, CIRCLE_FEATURES)
         await self._loaded_callback(NodeEvent.LOADED, self.mac)
-        await self.initialize()
+        return await self._try_initialize()
+
+    async def _try_initialize(self) -> bool:
+        """Initialize node, report a communication failure as False."""
+        try:
+            return await self.initialize()
+        except (MessageError, StickError) as exc:
+            _LOGGER.debug("Failed to initialize %s: %s", self._mac_in_str, exc)
+            return False
 
     async def _load_from_cache(self) -> bool:
         """Load states from previous cached information. Returns True if successful."""
@@ -1059,8 +1095,8 @@ class PlugwiseCircle(PlugwiseBaseNode):
                     "Node %s failed to load relay_init state from cache",
                     self._mac_in_str,
                 )
-            if result:
-                result = False
+                if result:
+                    result = False
 
         return result
 
@@ -1076,6 +1112,12 @@ class PlugwiseCircle(PlugwiseBaseNode):
     @raise_not_loaded
     async def initialize(self) -> bool:
         """Initialize node."""
+        # _initialized is set before the cache is flushed, so concurrent callers must wait
+        async with self.defer_feature_updates(), self._initialize_lock:
+            return await self._initialize()
+
+    async def _initialize(self) -> bool:
+        """Initialize node while holding the initialize lock."""
         if self._initialized:
             _LOGGER.debug("Already initialized node %s", self._mac_in_str)
             return True
@@ -1100,14 +1142,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
         ):
             _LOGGER.debug("Failed to retrieve node info for %s", self._mac_in_str)
         if NodeFeature.RELAY_INIT in self._features:
-            if (state := await self._relay_init_get()) is not None:
-                self._relay_config = replace(self._relay_config, init_state=state)
-            else:
-                _LOGGER.debug(
-                    "Failed to initialized node %s, relay init", self._mac_in_str
-                )
-                self._initialized = False
-                return False
+            await self._relay_init_get()
 
         await super().initialize()
         if self._clock_synchronize_task is None or self._clock_synchronize_task.done():
@@ -1170,22 +1205,24 @@ class PlugwiseCircle(PlugwiseBaseNode):
 
     async def unload(self) -> None:
         """Deactivate and unload node features."""
-        self._loaded = False
-        if (
-            self._retrieve_energy_logs_task is not None
-            and not self._retrieve_energy_logs_task.done()
-        ):
-            self._retrieve_energy_logs_task.cancel()
+        try:
+            if (
+                self._retrieve_energy_logs_task is not None
+                and not self._retrieve_energy_logs_task.done()
+            ):
+                self._retrieve_energy_logs_task.cancel()
 
-        if self._cache_enabled:
-            await self._energy_log_records_save_to_cache()
+            if self._cache_enabled:
+                await self._energy_log_records_save_to_cache()
 
-        if self._clock_synchronize_task:
-            self._clock_synchronize_task.cancel()
-            await gather(self._clock_synchronize_task, return_exceptions=True)
-            self._clock_synchronize_task = None
+            if self._clock_synchronize_task:
+                self._clock_synchronize_task.cancel()
+                await gather(self._clock_synchronize_task, return_exceptions=True)
+                self._clock_synchronize_task = None
 
-        await super().unload()
+            await super().unload()
+        finally:
+            self._loaded = False
 
     @raise_not_loaded
     async def set_relay_init(self, state: bool) -> bool:
@@ -1194,13 +1231,23 @@ class PlugwiseCircle(PlugwiseBaseNode):
             raise FeatureError(
                 f"Configuration of initial power-up relay state is not supported for node {self.mac}"
             )
-        await self._relay_init_set(state)
-        if self._relay_config.init_state is None:
-            raise NodeError("Failed to configure relay init setting")
-        return self._relay_config.init_state
+        return await self._relay_init_set(state)
 
-    async def _relay_init_get(self) -> bool | None:
-        """Get current configuration of the power-up state of the relay. Returns None if retrieval failed."""
+    def _relay_init_response_state(
+        self, response: CircleRelayInitStateResponse
+    ) -> RelayInitState:
+        """Validate and return the state carried by a relay-init response."""
+        try:
+            relay_state = RelayInitState(response.relay.value)
+        except ValueError as err:
+            raise NodeError(
+                f"Invalid relay init state for {self._mac_in_str}: "
+                f"{response.relay.value}"
+            ) from err
+        return relay_state
+
+    async def _relay_init_get(self) -> RelayInitState | None:
+        """Get current configuration of the power-up state of the relay."""
         if NodeFeature.RELAY_INIT not in self._features:
             raise NodeError(
                 "Retrieval of initial state of relay is not "
@@ -1221,12 +1268,27 @@ class PlugwiseCircle(PlugwiseBaseNode):
             return None
 
         if isinstance(response, CircleRelayInitStateResponse):
+            try:
+                state = self._relay_init_response_state(response)
+            except NodeError as err:
+                _LOGGER.warning("Invalid relay init response: %s", err)
+                return None
             _LOGGER.debug("Successful get of relay init state for %s", self._mac_in_str)
-            state = response.relay.value == 1
             await self._relay_init_update_state(state)
             return state
+        if isinstance(response, NodeAckResponse):
+            _LOGGER.warning(
+                "Received acknowledgement without relay init state from %s; "
+                "retaining any cached state",
+                self._mac_in_str,
+            )
+            return None
+        raise NodeError(
+            f"Unexpected relay init response type for {self._mac_in_str}: "
+            f"{type(response).__name__}"
+        )
 
-    async def _relay_init_set(self, state: bool) -> None:
+    async def _relay_init_set(self, state: bool) -> bool:
         """Configure relay init state."""
         if NodeFeature.RELAY_INIT not in self._features:
             raise NodeError(
@@ -1242,45 +1304,95 @@ class PlugwiseCircle(PlugwiseBaseNode):
             raise NodeError(f"{self._mac_in_str} error: {err}") from err
 
         if (response := await request.send()) is None:
-            _LOGGER.warning(
-                "No response from %s to configure relay init setting", self._mac_in_str
+            message = (
+                f"No response from {self._mac_in_str} to configure relay init setting"
             )
-            return None
+            _LOGGER.warning(message)
+            raise NodeError(message)
 
-        if response.node_ack_type == NodeAckResponseType.DEFAULT_FAIL:
-            _LOGGER.warning("Failed to set relay init state for %s", self._mac_in_str)
-            return None
+        if isinstance(response, CircleRelayInitStateResponse):
+            relay_state = self._relay_init_response_state(response)
+        elif isinstance(response, NodeAckResponse):
+            try:
+                ack_type = response.node_ack_type
+            except ValueError as err:
+                raise NodeError(
+                    f"Invalid relay init acknowledgement from {self._mac_in_str}"
+                ) from err
+            if ack_type != NodeAckResponseType.DEFAULT_ACK:
+                message = (
+                    f"Failed to set relay init state for {self._mac_in_str} "
+                    f"(ack={ack_type.name})"
+                )
+                _LOGGER.warning(message)
+                raise NodeError(message)
+            relay_state = RelayInitState.ON if state else RelayInitState.OFF
+        else:
+            raise NodeError(
+                f"Unexpected relay init response type for {self._mac_in_str}: "
+                f"{type(response).__name__}"
+            )
 
-        if response.node_ack_type == NodeAckResponseType.DEFAULT_ACK:
-            _LOGGER.debug("Successful set relay init state for %s", self._mac_in_str)
-            await self._relay_init_update_state(state)
+        requested_state = RelayInitState.ON if state else RelayInitState.OFF
+        if relay_state != requested_state:
+            message = (
+                f"Failed to set relay init state for {self._mac_in_str}: "
+                f"requested {state}, received {relay_state}"
+            )
+            _LOGGER.warning(message)
+            raise NodeError(message)
+
+        _LOGGER.debug("Successful set relay init state for %s", self._mac_in_str)
+        await self._relay_init_update_state(relay_state)
+        return relay_state == RelayInitState.ON
 
     async def _relay_init_load_from_cache(self) -> bool:
         """Load relay init state from cache. Returns True if retrieval was successful."""
         if (cached_relay_data := self._get_cache(CACHE_RELAY_INIT)) is not None:
-            relay_init_state = False
             if cached_relay_data == "True":
-                relay_init_state = True
+                relay_init_state = RelayInitState.ON
+            elif cached_relay_data == "False":
+                relay_init_state = RelayInitState.OFF
+            elif cached_relay_data in ("LastKnown", "2"):
+                relay_init_state = RelayInitState.LAST_KNOWN
+            else:
+                _LOGGER.warning(
+                    "Invalid relay init state in cache for %s: %r",
+                    self._mac_in_str,
+                    cached_relay_data,
+                )
+                return False
             await self._relay_init_update_state(relay_init_state)
             return True
         return False
 
-    async def _relay_init_update_state(self, state: bool) -> None:
+    async def _relay_init_update_state(self, state: bool | RelayInitState) -> None:
         """Process relay init state update."""
+        if isinstance(state, bool):
+            relay_state = RelayInitState.ON if state else RelayInitState.OFF
+        else:
+            relay_state = RelayInitState(state)
         state_update = False
-        if state:
+        if relay_state == RelayInitState.ON:
             self._set_cache(CACHE_RELAY_INIT, "True")
             if (
                 self._relay_config.init_state is None
-                or not self._relay_config.init_state
+                or self._relay_config.init_state != RelayInitState.ON
             ):
                 state_update = True
-        if not state:
+        elif relay_state == RelayInitState.OFF:
             self._set_cache(CACHE_RELAY_INIT, "False")
-            if self._relay_config.init_state is None or self._relay_config.init_state:
+            if (
+                self._relay_config.init_state is None
+                or self._relay_config.init_state != RelayInitState.OFF
+            ):
+                state_update = True
+        else:
+            self._set_cache(CACHE_RELAY_INIT, "LastKnown")
+            if self._relay_config.init_state != RelayInitState.LAST_KNOWN:
                 state_update = True
         if state_update:
-            self._relay_config = replace(self._relay_config, init_state=state)
+            self._relay_config = replace(self._relay_config, init_state=relay_state)
             await self.publish_feature_update_to_subscribers(
                 NodeFeature.RELAY_INIT, self._relay_config
             )

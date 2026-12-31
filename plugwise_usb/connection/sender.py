@@ -76,6 +76,7 @@ class StickSender:
         _LOGGER.debug(
             "write_request_to_port | Write %s to port as %s", request, serialized_data
         )
+        request.mark_sent()
         self._transport.write(serialized_data)
         # Don't timeout when no response expected
         if not request.no_response:

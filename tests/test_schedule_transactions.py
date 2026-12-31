@@ -16,6 +16,7 @@ from plugwise_usb.messages.requests import (
 )
 from plugwise_usb.messages.responses import NodeInfoResponse
 from plugwise_usb.nodes import PlugwiseCircle, get_plugwise_node
+from plugwise_usb.nodes.circle_plus import PlugwiseCirclePlus
 import pytest
 
 import pytest_asyncio
@@ -66,14 +67,15 @@ class ScheduleWire:
         self.serial.inject_message(b"0000" + code + request.mac, request.seq_id)
 
 
-@pytest_asyncio.fixture(loop_scope="function")
-async def wire(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ScheduleWire]:
+@pytest_asyncio.fixture(name="wire", loop_scope="function")
+async def schedule_wire(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ScheduleWire]:
     """Observe schedule requests after the sender has established subscriptions."""
     wire = ScheduleWire()
     monkeypatch.setattr(
         manager, "create_serial_connection", wire.serial.mock_connection
     )
     monkeypatch.setattr(PlugwiseCircle, "initialize", AsyncMock(return_value=True))
+    monkeypatch.setattr(PlugwiseCirclePlus, "_set_time_broadcast_interval", AsyncMock())
 
     async def deliver_reply(
         transport: DummyTransport, data: bytes, seq_id: bytes

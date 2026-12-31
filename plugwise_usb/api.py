@@ -1,5 +1,7 @@
 """Plugwise USB-Stick API."""
 
+from asyncio import Lock
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum, IntEnum, StrEnum, auto
@@ -25,6 +27,14 @@ class MotionSensitivity(IntEnum):
     HIGH = 20
     MEDIUM = 30
     OFF = 255
+
+
+class RelayInitState(IntEnum):
+    """Relay state after power-up."""
+
+    OFF = 0
+    ON = 1
+    LAST_KNOWN = 2
 
 
 class NodeEvent(Enum):
@@ -187,11 +197,11 @@ class RelayConfig:
     Description: Configuration settings for relay.
 
     Attributes:
-        init_state: bool | None: Configured state at which the relay must be at initial power-up of device.
+        init_state: RelayInitState | None: Configured state at which the relay must be at initial power-up of device.
 
     """
 
-    init_state: bool | None = None
+    init_state: RelayInitState | None = None
 
 
 @dataclass(frozen=True)
@@ -410,6 +420,14 @@ class PlugwiseNode(Protocol):
         self, trigger_only: bool = True, full_write: bool = False
     ) -> None:
         """Write currently cached information to cache file."""
+
+    def _set_cache_lock(self, lock: Lock) -> None:
+        """Set the network's cache coordination lock."""
+
+    async def _prepare_cache_reconfiguration(
+        self, folder: str, enabled: bool, create_folder: bool
+    ) -> Callable[[], None]:
+        """Prepare a cache configuration and return its commit operation."""
 
     # endregion
 

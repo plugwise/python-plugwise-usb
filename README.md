@@ -39,6 +39,37 @@ You can add our `custom_component` repository to HACS, do note that we do not in
 
 See the [`plugwise_usb-beta`](https://github.com/plugwise/plugwise_usb-beta) repository for more info.
 
+### Pairing and discovery
+
+After pairing a Plus-device, `Stick.plus_pair_request` refreshes the Stick's
+network state, sets the internal clock of the Plus-device (a failure only logs a
+warning) and starts coordinator and node discovery. It returns `False` if
+the controller reports pairing failure or initial discovery does not succeed;
+pairing and discovery can also raise errors. A successful return does not mean
+the background registry scan has completed.
+
+`Stick.plus_unpair_request` resets the Stick until it reports that its network is
+offline, and raises `NodeError` otherwise. The Plus-device is not reset: reset it
+manually (3-3-3-3-3-8-3 seconds) before pairing it again.
+
+### Cache configuration
+
+Set `stick.cache_folder` and `stick.cache_enabled` before initialization. After
+initialization, use `await stick.reconfigure_cache(folder=..., enabled=...)`;
+either argument may be omitted to leave it unchanged. To create a missing root
+folder, pass `create_root_folder=True`.
+
+Reconfiguration waits for pending saves before switching caches. It preserves
+cached state in memory but does not copy existing cache files to the new folder.
+Save and initialization errors are raised to the caller.
+
+### Calibration fallback
+
+When a Circle or Circle+ returns `FFFFFFFF` for all four calibration fields,
+the library uses neutral calibration for the current session and logs a warning.
+Power and energy readings may be approximate. The fallback is not cached, so
+without valid cached calibration, it is requested again after a restart.
+
 ## Development/patches
 
 Like Home Assistant Core we use `pre-commit` and additionally run [pre-commit.ci](http://pre-commit.ci) to automatically validate your commits and PRs.

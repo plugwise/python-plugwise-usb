@@ -41,6 +41,7 @@ from ..exceptions import MessageError
 from ..messages import Priority
 from ..messages.responses import (
     BROADCAST_IDS,
+    NodeRejoinResponse,
     PlugwiseResponse,
     StickResponse,
     StickResponseType,
@@ -100,7 +101,7 @@ class StickReceiver(Protocol):
 
         # Message processing
         self._message_queue: PriorityQueue[PlugwiseResponse] = PriorityQueue()
-        self._last_processed_messages: list[bytes] = []
+        self._last_processed_messages: list[tuple[bytes, bytes, bytes | None]] = []
         self._current_seq_id: bytes | None = None
         self._responses: dict[bytes, Callable[[PlugwiseResponse], None]] = {}
         self._message_worker_task: Task[None] | None = None
@@ -351,6 +352,14 @@ class StickReceiver(Protocol):
 
     async def _notify_stick_subscribers(self, stick_response: StickResponse) -> None:
         """Call callback for all stick response message subscribers."""
+        if stick_response.ack_id == StickResponseType.ACCEPT.value:
+            # The Stick can restart its sequence counter, so an accepted request
+            # makes earlier responses with the same seq_id no longer duplicates.
+            self._last_processed_messages = [
+                key
+                for key in self._last_processed_messages
+                if key[0] != stick_response.seq_id
+            ]
         await self._stick_subscription_lock.acquire()
         for subscription in self._stick_subscribers_for_requests.values():
             if (
@@ -430,10 +439,12 @@ class StickReceiver(Protocol):
         self, node_response: PlugwiseResponse
     ) -> None:
         """Call callback for all node response message subscribers."""
-        if node_response.seq_id is None:
+        seq_id = node_response.seq_id
+        if seq_id is None:
             return
 
-        if node_response.seq_id in self._last_processed_messages:
+        response_key = (seq_id, node_response.identifier, node_response._mac)
+        if response_key in self._last_processed_messages:
             _LOGGER.debug("Drop previously processed duplicate %s", node_response)
             return
 
@@ -443,7 +454,7 @@ class StickReceiver(Protocol):
         for node_subscription in self._node_response_subscribers.values():
             if (
                 node_subscription.mac is not None
-                and node_subscription.mac != node_response.mac
+                and node_subscription.mac != node_response._mac
             ):
                 continue
             if (
@@ -460,17 +471,17 @@ class StickReceiver(Protocol):
 
         self._node_subscription_lock.release()
         if len(notify_tasks) > 0:
-            _LOGGER.info("Received %s %s", node_response, node_response.seq_id)
-            if node_response.seq_id not in BROADCAST_IDS:
-                self._last_processed_messages.append(node_response.seq_id)
+            _LOGGER.info("Received %s %s", node_response, seq_id)
+            if seq_id not in BROADCAST_IDS:
+                self._last_processed_messages.append(response_key)
             # Limit tracking to only the last appended request (FIFO)
             self._last_processed_messages = self._last_processed_messages[
                 -CACHED_REQUESTS:
             ]
 
             # Cleanup pending task
-            if node_response.seq_id in self._delayed_processing_tasks:
-                del self._delayed_processing_tasks[node_response.seq_id]
+            if seq_id in self._delayed_processing_tasks:
+                del self._delayed_processing_tasks[seq_id]
 
             # execute callbacks
             _LOGGER.debug(
@@ -488,6 +499,10 @@ class StickReceiver(Protocol):
                     task_result,
                     node_response,
                 )
+            return
+
+        if isinstance(node_response, NodeRejoinResponse):
+            _LOGGER.debug("Ignoring unhandled %s", node_response)
             return
 
         if node_response.retries > 10:

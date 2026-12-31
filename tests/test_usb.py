@@ -5,9 +5,10 @@ from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime as dt, timedelta as td
 import importlib
 import logging
+from pathlib import Path
 import random
 from typing import Any
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
@@ -194,9 +195,12 @@ class MockSerial:
         loop: asyncio.AbstractEventLoop,
         protocol_factory: Callable[[], pw_receiver.StickReceiver],  # type: ignore[name-defined]
         **kwargs: dict[str, Any],
-    ) -> tuple[DummyTransport, pw_receiver.StickReceiver]:  # type: ignore[name-defined]
+    ) -> tuple[DummyTransport, pw_receiver.StickReceiver] | None:  # type: ignore[name-defined]
         """Mock connection with dummy connection."""
         self._protocol = protocol_factory()
+        if self._protocol is None:
+            return None
+
         self._transport = DummyTransport(loop, self.custom_response)
         self._transport.protocol_data_received = self._protocol.data_received
         loop.call_soon_threadsafe(self._protocol.connection_made, self._transport)
@@ -355,12 +359,9 @@ class TestStick:
         stick = pw_stick.Stick()
         assert stick.nodes == {}
         assert stick.joined_nodes is None
-        with pytest.raises(pw_exceptions.StickError):
-            stick.mac_stick
-        with pytest.raises(pw_exceptions.StickError):
-            stick.mac_coordinator
-        with pytest.raises(pw_exceptions.StickError):
-            stick.network_id
+        assert stick.mac_stick is None
+        assert stick.mac_coordinator is None
+        assert stick.network_id is None
         assert not stick.network_discovered
         assert not stick.network_state
 
@@ -477,8 +478,6 @@ class TestStick:
         unsub_connect()
         await stick.disconnect()
         assert not stick.network_state
-        with pytest.raises(pw_exceptions.StickError):
-            stick.mac_stick
 
     async def disconnected(self, event: pw_api.StickEvent) -> None:  # type: ignore[name-defined]
         """Handle disconnect event callback."""
@@ -755,31 +754,6 @@ class TestStick:
                 )
             )
 
-    async def node_init_relay_state(
-        self,
-        feature: pw_api.NodeFeature,  # type: ignore[name-defined]
-        config: pw_api.RelayConfig,  # type: ignore[name-defined]
-    ) -> None:
-        """Relay Callback for event."""
-        if feature == pw_api.NodeFeature.RELAY_INIT:
-            if config.init_state:
-                self.test_init_relay_state_on.set_result(config.init_state)
-            else:
-                self.test_init_relay_state_off.set_result(config.init_state)
-        else:
-            self.test_init_relay_state_on.set_exception(
-                BaseException(
-                    f"Invalid {feature} feature, expected "
-                    + f"{pw_api.NodeFeature.RELAY_INIT}"
-                )
-            )
-            self.test_init_relay_state_off.set_exception(
-                BaseException(
-                    f"Invalid {feature} feature, expected "
-                    + f"{pw_api.NodeFeature.RELAY_INIT}"
-                )
-            )
-
     @freeze_time("2025-04-03 22:00:00", real_asyncio=True)
     @pytest.mark.asyncio
     async def test_node_relay_and_power(self, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa:  PLR0915
@@ -875,37 +849,6 @@ class TestStick:
             stick.nodes["0098765432101234"].switch
         with pytest.raises(pw_exceptions.FeatureError):
             stick.nodes["0098765432101234"].sense
-
-        # Test relay init
-        # load node 2222222222222222 which has
-        # the firmware with init relay feature
-
-        # Validate if NodeError is raised when device is not loaded
-        with pytest.raises(pw_exceptions.NodeError):
-            await stick.nodes["2222222222222222"].set_relay_init(True)
-
-        await stick.nodes["2222222222222222"].load()
-        self.test_init_relay_state_on = asyncio.Future()
-        self.test_init_relay_state_off = asyncio.Future()
-        # unsub_init_relay = stick.nodes["2222222222222222"].subscribe_to_feature_update(
-        #     node_feature_callback=self.node_init_relay_state,
-        #     features=(pw_api.NodeFeature.RELAY_INIT,),
-        # )
-
-        # Test async switching back init_state from on to off
-        # assert stick.nodes["2222222222222222"].relay_config.init_state
-        # self.test_init_relay_state_off = asyncio.Future()
-        # assert not await stick.nodes["2222222222222222"].set_relay_init(False)
-        # assert not await self.test_init_relay_state_off
-        # assert not stick.nodes["2222222222222222"].relay_config.init_state
-
-        # Test async switching back from off to on
-        # self.test_init_relay_state_on = asyncio.Future()
-        # assert await stick.nodes["2222222222222222"].set_relay_init(True)
-        # assert await self.test_init_relay_state_on
-        # assert stick.nodes["2222222222222222"].relay_config.init_state
-
-        # unsub_init_relay()
 
         await stick.disconnect()
 
@@ -1438,18 +1381,150 @@ class TestStick:
         assert not energy_counter_p_h.is_consumption
 
     @pytest.mark.asyncio
+    async def test_node_response_deduplication_uses_response_identity(self) -> None:
+        """Keep distinct responses sharing a sequence ID and drop exact duplicates."""
+        receiver = pw_receiver.StickReceiver()
+        received: list[tuple[bytes, bytes | None]] = []
+
+        async def record_response(response: Any) -> bool:
+            received.append((response.identifier, response._mac))
+            return True
+
+        unsubscribe = await receiver.subscribe_to_node_responses(record_response)
+        try:
+            seq_id = b"00F1"
+            network_info = pw_responses.StickNetworkInfoResponse()
+            network_info.seq_id = seq_id
+            node_specific = pw_responses.NodeSpecificResponse()
+            node_specific.seq_id = seq_id
+            node_rejoin = pw_responses.NodeRejoinResponse()
+            node_rejoin.seq_id = b"FFFD"
+            node_info_a = pw_responses.PlugwiseResponse(b"0024")
+            node_info_a.seq_id = seq_id
+            node_info_a._mac = b"1111222233334444"
+            node_info_b = pw_responses.PlugwiseResponse(b"0024")
+            node_info_b.seq_id = seq_id
+            node_info_b._mac = b"5555666677778888"
+
+            for response in (
+                network_info,
+                node_specific,
+                node_specific,
+                node_rejoin,
+                node_info_a,
+                node_info_b,
+                node_info_b,
+            ):
+                await receiver._notify_node_response_subscribers(response)
+        finally:
+            unsubscribe()
+
+        assert received == [
+            (b"0002", None),
+            (b"0003", None),
+            (b"0061", None),
+            (b"0024", b"1111222233334444"),
+            (b"0024", b"5555666677778888"),
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("request_class", "response_class"),
+        [
+            (
+                pw_requests.CirclePlusConnectRequest,
+                pw_responses.CirclePlusConnectResponse,
+            ),
+            (pw_requests.NodeImagePrepareRequest, pw_responses.NodeSpecificResponse),
+        ],
+    )
+    async def test_mac_scoped_subscriptions_are_strict(
+        self, request_class: Any, response_class: Any
+    ) -> None:
+        """Keep MAC-less replies from MAC subscribers, except for their request."""
+        receiver = pw_receiver.StickReceiver()
+        unrelated: list[bytes] = []
+
+        async def record_response(response: Any) -> bool:
+            unrelated.append(response.identifier)
+            return True
+
+        unsubscribe = await receiver.subscribe_to_node_responses(
+            record_response, b"1111222233334444"
+        )
+        request = request_class(self.dummy_fn, b"1111222233334444")
+        request.seq_id = b"00F2"
+        await request.subscribe_to_response(
+            receiver.subscribe_to_stick_responses,
+            receiver.subscribe_to_node_responses,
+        )
+        response = response_class()
+        response.seq_id = b"00F2"
+        try:
+            await receiver._notify_node_response_subscribers(response)
+            assert request._response_future.done()
+        finally:
+            request.stop_response_timeout()
+            unsubscribe()
+
+        assert not unrelated
+
+    @pytest.mark.asyncio
+    async def test_reused_seq_id_is_not_treated_as_duplicate(self) -> None:
+        """Deliver a response again after the Stick reuses its sequence ID."""
+        receiver = pw_receiver.StickReceiver()
+        received: list[bytes] = []
+
+        async def record_response(response: Any) -> bool:
+            received.append(response.identifier)
+            return True
+
+        unsubscribe = await receiver.subscribe_to_node_responses(record_response)
+        response = pw_responses.NodeSpecificResponse()
+        response.seq_id = b"0004"
+        ack = pw_responses.StickResponse()
+        ack.seq_id = b"0004"
+        ack._ack_id = pw_responses.StickResponseType.ACCEPT.value
+        try:
+            await receiver._notify_node_response_subscribers(response)
+            await receiver._notify_stick_subscribers(ack)
+            await receiver._notify_node_response_subscribers(response)
+        finally:
+            unsubscribe()
+
+        assert received == [b"0003", b"0003"]
+
+    @pytest.mark.asyncio
+    async def test_unhandled_node_rejoin_response_is_ignored(self) -> None:
+        """Do not retry NodeRejoinResponse when no subscriber is active."""
+        receiver = pw_receiver.StickReceiver()
+        node_rejoin = pw_responses.NodeRejoinResponse()
+        node_rejoin.seq_id = b"FFFD"
+
+        try:
+            await receiver._notify_node_response_subscribers(node_rejoin)
+            assert node_rejoin.retries == 0
+            assert receiver._delayed_processing_tasks == {}
+        finally:
+            for task in receiver._delayed_processing_tasks.values():
+                task.cancel()
+            if receiver._delayed_processing_tasks:
+                await asyncio.gather(
+                    *receiver._delayed_processing_tasks.values(),
+                    return_exceptions=True,
+                )
+
+    @pytest.mark.asyncio
     async def test_creating_request_messages(self) -> None:
         """Test create request message."""
-        node_network_info_request = pw_requests.StickNetworkInfoRequest(
-            self.dummy_fn, None
-        )
+        node_network_info_request = pw_requests.StickNetworkInfoRequest(self.dummy_fn)
         assert node_network_info_request.serialize() == b"\x05\x05\x03\x030001CAAB\r\n"
         circle_plus_connect_request = pw_requests.CirclePlusConnectRequest(
             self.dummy_fn, b"1111222233334444"
         )
         assert (
             circle_plus_connect_request.serialize()
-            == b"\x05\x05\x03\x030004000000000000000000001111222233334444BDEC\r\n"
+            == b"\x05\x05\x03\x0300040001000000000000000011112222333344443030\r\n"
         )
         node_add_request = pw_requests.NodeAddRequest(
             self.dummy_fn, b"1111222233334444", True
@@ -1537,10 +1612,7 @@ class TestStick:
                     b"0011"  # msg_id
                     + b"0123456789012345"  # stick mac
                     + b"00"  # unknown1
-                    + b"00"  # network_is_online
-                    + b"0098765432101234"  # circle_plus_mac
-                    + b"4321"  # network_id
-                    + b"00",  # unknown2
+                    + b"00",  # network_is_offline
                 ),
             }
         )
@@ -1553,8 +1625,8 @@ class TestStick:
         monkeypatch.setattr(pw_requests, "NODE_TIME_OUT", 1.0)
         stick = pw_stick.Stick(port="test_port", cache_enabled=False)
         await stick.connect()
-        with pytest.raises(pw_exceptions.StickError):
-            await stick.initialize()
+        await stick.initialize()
+        assert stick.mac_coordinator is None
         await stick.disconnect()
 
     def fake_env(self, env: str) -> str | None:
@@ -1572,6 +1644,7 @@ class TestStick:
     @pytest.mark.asyncio
     async def test_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa:  PLR0915
         """Test PlugwiseCache class."""
+        monkeypatch.setattr(pw_helpers_cache.Path, "replace", MagicMock())
         monkeypatch.setattr(pw_helpers_cache, "os_name", "nt")
         monkeypatch.setattr(pw_helpers_cache, "os_getenv", self.fake_env)
         monkeypatch.setattr(pw_helpers_cache, "os_path_expand_user", self.fake_env)
@@ -1675,6 +1748,7 @@ class TestStick:
     @pytest.mark.asyncio
     async def test_network_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test NetworkRegistrationCache class."""
+        monkeypatch.setattr(pw_helpers_cache.Path, "replace", MagicMock())
         monkeypatch.setattr(pw_helpers_cache, "os_name", "nt")
         monkeypatch.setattr(pw_helpers_cache, "os_getenv", self.fake_env)
         monkeypatch.setattr(pw_helpers_cache, "os_path_expand_user", self.fake_env)
@@ -1751,6 +1825,7 @@ class TestStick:
     @pytest.mark.asyncio
     async def test_node_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test NodeCache class."""
+        monkeypatch.setattr(pw_helpers_cache.Path, "replace", MagicMock())
         monkeypatch.setattr(pw_helpers_cache, "ospath", MockOsPath())
         monkeypatch.setattr(pw_helpers_cache, "os_name", "nt")
         monkeypatch.setattr(pw_helpers_cache, "os_getenv", self.fake_env)
@@ -1814,6 +1889,118 @@ class TestStick:
                     "energy_collection;102:4:2024-3-14-19-0-0:47|102:3:2024-3-14-18-0-0:48|102:2:2024-3-14-17-0-0:45\n",
                 ]
             )
+
+    @pytest.mark.asyncio
+    async def test_node_initialize_writes_populated_cache(self, tmp_path: Path) -> None:
+        """Persist cache state populated before node initialization completes."""
+        controller = MockStickController()
+
+        async def loaded_callback(event: Any, mac: str) -> None:
+            assert event is not None
+            assert mac
+
+        node = pw_node.PlugwiseBaseNode(
+            "0123456789ABCDEF",
+            pw_api.NodeType.CIRCLE,
+            controller,
+            loaded_callback,
+        )
+        node.cache_folder = str(tmp_path)
+        node.cache_enabled = True
+        node._loaded = True
+        node._set_cache("firmware", "2024-1-1-0-0-0")
+        await node._node_cache.initialize_cache()
+
+        await node.initialize()
+
+        assert (tmp_path / "0123456789ABCDEF.cache").read_text(
+            encoding="utf-8"
+        ) == "firmware;2024-1-1-0-0-0\n"
+
+    @pytest.mark.asyncio
+    async def test_node_initialize_retries_after_failed_cache_write(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Stay uninitialized when the cache cannot be written."""
+        node = pw_node.PlugwiseBaseNode(
+            "0123456789ABCDEF",
+            pw_api.NodeType.CIRCLE,
+            MockStickController(),
+            AsyncMock(),
+        )
+        node.cache_enabled = True
+        node._set_cache("firmware", "2024-1-1-0-0-0")
+        monkeypatch.setattr(
+            node,
+            "save_cache",
+            AsyncMock(side_effect=[pw_exceptions.CacheError("disk full"), None]),
+        )
+
+        with pytest.raises(pw_exceptions.CacheError):
+            await node.initialize()
+        assert not node._initialized
+
+        await node.initialize()
+        assert node._initialized
+
+    @pytest.mark.asyncio
+    async def test_circle_load_retries_failed_initialize(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Report a failed initialization and retry it on the next load."""
+        node = pw_circle.PlugwiseCircle(
+            "0123456789ABCDEF",
+            pw_api.NodeType.CIRCLE,
+            MockStickController(),
+            AsyncMock(),
+        )
+        node._loaded = True
+        initialize = AsyncMock(
+            side_effect=[pw_exceptions.StickError("no reply"), False, True]
+        )
+        monkeypatch.setattr(node, "initialize", initialize)
+
+        assert await node.load() is False
+        assert await node.load() is False
+        assert await node.load() is True
+        assert node.is_loaded
+
+    @pytest.mark.asyncio
+    async def test_circle_unload_writes_cache_before_clearing_loaded(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Flush node cache while the Circle remains loaded."""
+        controller = MockStickController()
+
+        async def loaded_callback(event: Any, mac: str) -> None:
+            assert event is not None
+            assert mac
+
+        async def save_energy_cache() -> None:
+            pass
+
+        node = pw_circle.PlugwiseCircle(
+            "0123456789ABCDEF",
+            pw_api.NodeType.CIRCLE,
+            controller,
+            loaded_callback,
+        )
+        node.cache_folder = str(tmp_path)
+        node.cache_enabled = True
+        node._loaded = True
+        node._initialized = True
+        node._set_cache("firmware", "2024-1-1-0-0-0")
+        await node._node_cache.initialize_cache()
+        monkeypatch.setattr(
+            node, "_energy_log_records_save_to_cache", save_energy_cache
+        )
+
+        await node.unload()
+
+        assert not node.is_loaded
+        assert (tmp_path / "0123456789ABCDEF.cache").read_text(
+            encoding="utf-8"
+        ) == "firmware;2024-1-1-0-0-0\n"
 
     @pytest.mark.asyncio
     async def test_base_node(self, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa:  PLR0915
@@ -2129,7 +2316,9 @@ class TestStick:
         assert test_sed.sleep_duration == 120
 
     @pytest.mark.asyncio
-    async def test_scan_node(self, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0915
+    async def test_scan_node(  # noqa: PLR0915
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
         """Testing properties of scan."""
 
         def fake_cache(dummy: object, setting: str) -> str | None:  # noqa: PLR0911 PLR0912
@@ -2248,7 +2437,6 @@ class TestStick:
         await asyncio.wait_for(asyncio.shield(test_scan._delayed_task), timeout=2)
         assert not test_scan.motion_config.dirty
         assert test_scan.reset_timer == 25
-        assert test_scan.motion_config.reset_timer == 25
 
         # test motion daylight mode
         assert not test_scan.daylight_mode
@@ -2302,6 +2490,40 @@ class TestStick:
         assert (
             test_scan.motion_config.sensitivity_level == pw_api.MotionSensitivity.HIGH
         )
+
+        # Unanswered config is logged and retried at the next awake
+        async def send_timeout(*args: object, **kwargs: object) -> None:
+            raise pw_exceptions.StickError("No response received")
+
+        assert await test_scan.set_motion_reset_timer(30)
+        awake_response5 = pw_responses.NodeAwakeResponse()
+        awake_response5.deserialize(
+            construct_message(b"004F555555555555555500", b"FFFE")
+        )
+        awake_response5.timestamp = awake_response4.timestamp + td(
+            seconds=pw_sed.AWAKE_RETRY + 1
+        )
+        with monkeypatch.context() as patched:
+            patched.setattr(test_scan, "_send", send_timeout)
+            await test_scan._awake_response(awake_response5)  # pylint: disable=protected-access
+            assert test_scan._delayed_task is not None  # pylint: disable=protected-access
+            await asyncio.wait([test_scan._delayed_task], timeout=2)  # pylint: disable=protected-access
+            await asyncio.sleep(0)
+        assert "failed, retrying at next awake" in caplog.text
+        assert test_scan.motion_config.dirty
+
+        awake_response6 = pw_responses.NodeAwakeResponse()
+        awake_response6.deserialize(
+            construct_message(b"004F555555555555555500", b"FFFE")
+        )
+        awake_response6.timestamp = awake_response5.timestamp + td(
+            seconds=pw_sed.AWAKE_RETRY + 1
+        )
+        mock_stick_controller.append_response(scan_config_accepted)
+        await test_scan._awake_response(awake_response6)  # pylint: disable=protected-access
+        await asyncio.wait_for(asyncio.shield(test_scan._delayed_task), timeout=2)  # pylint: disable=protected-access
+        assert not test_scan.motion_config.dirty
+        await test_scan.unload()
 
         # scan with cache enabled
         mock_stick_controller.clear_responses()
@@ -2730,6 +2952,7 @@ class TestStick:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Testing discovery of nodes."""
+        monkeypatch.setattr(pw_helpers_cache.Path, "replace", MagicMock())
 
         def fake_cache(dummy: object, setting: str) -> str | None:  # noqa: PLR0911
             """Fake cache retrieval."""
@@ -3030,12 +3253,12 @@ class TestStick:
 
         # test disable cache
         assert stick.cache_enabled
-        stick.cache_enabled = False
+        await stick.reconfigure_cache(enabled=False)
         assert not stick.cache_enabled
 
         # test changing cache_folder
         assert stick.cache_folder == ""
-        stick.cache_folder = "mock_folder_that_exists"
+        await stick.reconfigure_cache(folder="mock_folder_that_exists")
         assert stick.cache_folder == "mock_folder_that_exists"
 
         with patch("aiofiles.threadpool.sync_open", return_value=mock_file_stream):

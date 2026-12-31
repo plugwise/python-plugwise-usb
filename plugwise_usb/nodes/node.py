@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC
-from asyncio import Task, create_task
+from asyncio import Lock, Task, create_task, shield
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 import logging
@@ -30,7 +30,7 @@ from ..api import (
 )
 from ..connection import StickController
 from ..constants import SUPPRESS_INITIALIZATION_WARNINGS, TYPE_MODEL, UTF8
-from ..exceptions import FeatureError, NodeError
+from ..exceptions import CacheError, FeatureError, NodeError
 from ..helpers.util import version_to_model
 from ..messages.requests import NodeInfoRequest, NodePingRequest, NodeResetRequest
 from ..messages.responses import NodeInfoResponse, NodePingResponse, NodeResponseType
@@ -80,6 +80,7 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
         self._send = controller.send
         self._cache_enabled: bool = False
         self._cache_folder_create: bool = False
+        self._cache_lock = Lock()
         self._cache_save_task: Task[None] | None = None
         self._node_cache = NodeCache(mac)
         # Sensors
@@ -144,6 +145,12 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
     @cache_folder.setter
     def cache_folder(self, cache_folder: str) -> None:
         """Set path to cache folder."""
+        if cache_folder != self.cache_folder and (
+            self._initialized
+            or self._node_cache.initialized
+            or self._cache_lock.locked()
+        ):
+            raise CacheError("Use Stick.reconfigure_cache() after initialization")
         self._node_cache.cache_root_directory = cache_folder
 
     @property
@@ -164,7 +171,43 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
     @cache_enabled.setter
     def cache_enabled(self, enable: bool) -> None:
         """Enable or disable usage of cache."""
+        if enable != self._cache_enabled and (
+            self._initialized
+            or self._node_cache.initialized
+            or self._cache_lock.locked()
+        ):
+            raise CacheError("Use Stick.reconfigure_cache() after initialization")
         self._cache_enabled = enable
+
+    def _set_cache_lock(self, lock: Lock) -> None:
+        """Share the network's cache coordination lock."""
+        self._cache_lock = lock
+
+    async def _wait_cache_save(self) -> None:
+        if self._cache_save_task is not None:
+            task = self._cache_save_task
+            try:
+                await shield(task)
+            finally:
+                if task.done():
+                    self._cache_save_task = None
+
+    async def _prepare_cache_reconfiguration(
+        self, folder: str, enabled: bool, create_folder: bool
+    ) -> Callable[[], None]:
+        """Prepare new cache storage while the network cache lock is held."""
+        await self._wait_cache_save()
+        cache = NodeCache(self.mac, folder)
+        if enabled:
+            await cache.initialize_cache(create_folder)
+
+        def commit() -> None:
+            cache.states.update(self._node_cache.states)
+            self._node_cache = cache
+            self._cache_enabled = enabled
+            self._cache_folder_create = create_folder
+
+        return commit
 
     @property
     @raise_not_loaded
@@ -378,19 +421,21 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
         """Load states from previous cached information."""
         if self._loaded:
             return True
-        if not self._cache_enabled:
-            _LOGGER.debug(
-                "Unable to load node %s from cache because caching is disabled",
-                self.mac,
-            )
-            return False
-        if not self._node_cache.initialized:
-            await self._node_cache.initialize_cache(self._cache_folder_create)
-        return await self._node_cache.restore_cache()
+        async with self._cache_lock:
+            if not self._cache_enabled:
+                _LOGGER.debug(
+                    "Unable to load node %s from cache because caching is disabled",
+                    self.mac,
+                )
+                return False
+            if not self._node_cache.initialized:
+                await self._node_cache.initialize_cache(self._cache_folder_create)
+            return await self._node_cache.restore_cache()
 
     async def clear_cache(self) -> None:
         """Clear current cache."""
-        if self._node_cache is not None:
+        async with self._cache_lock:
+            await self._wait_cache_save()
             _LOGGER.debug("Removing node %s cache", self._mac_in_str)
             await self._node_cache.clear_cache()
 
@@ -419,6 +464,12 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
             minutes=SUPPRESS_INITIALIZATION_WARNINGS
         )
         self._initialized = True
+        if self._node_cache.states:
+            try:
+                await self.save_cache(trigger_only=False)
+            except BaseException:
+                self._initialized = False
+                raise
 
     async def _available_update_state(
         self, available: bool, timestamp: datetime | None = None
@@ -660,8 +711,6 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
         """Deactivate and unload node features."""
         if not self._cache_enabled:
             return
-        if self._cache_save_task is not None and not self._cache_save_task.done():
-            await self._cache_save_task
         _LOGGER.debug("Writing cache to disk while unloading for %s", self.mac)
         await self.save_cache(trigger_only=False, full_write=True)
 
@@ -722,17 +771,22 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
         self, trigger_only: bool = True, full_write: bool = False
     ) -> None:
         """Save cached data to cache file when cache is enabled."""
-        if not self._cache_enabled or not self._loaded or not self._initialized:
-            return
+        async with self._cache_lock:
+            if not self._cache_enabled or not self._loaded or not self._initialized:
+                return
 
-        _LOGGER.debug("Save cache file for node %s", self.mac)
-        if self._cache_save_task is not None and not self._cache_save_task.done():
-            await self._cache_save_task
+            _LOGGER.debug("Save cache file for node %s", self.mac)
+            await self._wait_cache_save()
 
-        if trigger_only:
-            self._cache_save_task = create_task(self._node_cache.save_cache())
-        else:
-            await self._node_cache.save_cache(rewrite=full_write)
+            if trigger_only:
+                self._cache_save_task = create_task(self._node_cache.save_cache())
+                self._cache_save_task.add_done_callback(self._report_cache_save_error)
+            else:
+                await self._node_cache.save_cache(rewrite=full_write)
+
+    def _report_cache_save_error(self, task: Task[None]) -> None:
+        if not task.cancelled() and (error := task.exception()) is not None:
+            _LOGGER.error("Failed to save cache for node %s: %s", self.mac, error)
 
     @staticmethod
     def skip_update(data_class: Any, seconds: int) -> bool:

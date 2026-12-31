@@ -13,6 +13,8 @@ from ...exceptions import EnergyError
 from ..helpers import EnergyCalibration
 from .pulses import PulseCollection, PulseLogRecord
 
+_LOGGER = logging.getLogger(__name__)
+
 
 class EnergyType(Enum):
     """Energy collection types."""
@@ -242,6 +244,11 @@ class EnergyCounter:
     @property
     def energy(self) -> float | None:
         """Total energy (in kWh) since last reset."""
+        _LOGGER.debug(
+            "Energy calc inputs | pulses: %s | calibration: %s",
+            self._pulses,
+            self._calibration,
+        )
         if self._pulses is None or self._calibration is None:
             return None
 

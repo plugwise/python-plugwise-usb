@@ -483,29 +483,26 @@ RESPONSE_MESSAGES = {
         + b"4EB28FD5"  # fw_ver
         + b"09",  # node_type (Stealth - Legrand)
     ),
-    b"\x05\x05\x03\x03013822222222222222220000265D\r\n": (
+    b"\x05\x05\x03\x030138222222222222222201E56A\r\n": (
         "Get Node relay init state for 2222222222222222",
         b"000000C1",  # Success ack
         b"0139"  # msg_id
         + b"2222222222222222"  # mac
-        + b"00"  # is_get
-        + b"01",  # relay config
+        + b"01",  # relay config: On
     ),
-    b"\x05\x05\x03\x03013822222222222222220100116D\r\n": (
+    b"\x05\x05\x03\x03013822222222222222220000116D\r\n": (
         "Set Node relay init state off for 2222222222222222",
         b"000000C1",  # Success ack
         b"0139"  # msg_id
         + b"2222222222222222"  # mac
-        + b"01"  # is_get
-        + b"00",  # relay config
+        + b"00",  # relay config: Off
     ),
-    b"\x05\x05\x03\x03013822222222222222220101014C\r\n": (
+    b"\x05\x05\x03\x03013822222222222222220001014C\r\n": (
         "Set Node relay init state on for 2222222222222222",
         b"000000C1",  # Success ack
         b"0139"  # msg_id
         + b"2222222222222222"  # mac
-        + b"01"  # is_get
-        + b"01",  # relay config
+        + b"01",  # relay config: On
     ),
     b"\x05\x05\x03\x0300233333333333333333F95E\r\n": (
         "Node info for 3333333333333333",
@@ -583,13 +580,12 @@ RESPONSE_MESSAGES = {
         + b"00000000"  # off_tot
         + b"3CC3A53F",  # off_noise
     ),
-    b"\x05\x05\x03\x03013844444444444444440000265D\r\n": (
+    b"\x05\x05\x03\x0301384444444444444444013250\r\n": (
         "Get Node relay init state for 4444444444444444",
         b"000000C1",  # Success ack
         b"0139"  # msg_id
         + b"4444444444444444"  # mac
-        + b"00"  # is_get
-        + b"01",  # relay config
+        + b"01",  # relay config: On
     ),
     b"\x05\x05\x03\x0300290098765432101234BC36\r\n": (
         "Realtime clock for 0098765432101234",
@@ -607,12 +603,17 @@ RESPONSE_MESSAGES = {
     b"\x05\x05\x03\x0300280098765432101234000022030304259DDF\r\n": (
         "Circle+ Realtime set clock for 0098765432101234",
         b"000000C1",  # Success ack
-        b"0000" + b"00D7" + b"0098765432101234",  # msg_id, clock_ack, mac
+        b"0000" + b"00DF" + b"0098765432101234",  # msg_id, clock_ack, mac
+    ),
+    b"\x05\x05\x03\x03004A00987654321012343C01324E\r\n": (
+        "Circle+ time broadcast interval for 0098765432101234",
+        b"000000C1",  # Success ack
+        b"0000" + b"00F1" + b"0098765432101234",  # msg_id, ack, mac
     ),
     b"\x05\x05\x03\x0300281111111111111111003010053101261F3D\r\n": (
         "Circle+ Realtime set clock at month-end for 1111111111111111",
         b"000000C1",  # Success ack
-        b"0000" + b"00D7" + b"1111111111111111",  # msg_id, clock_ack, mac
+        b"0000" + b"00DF" + b"1111111111111111",  # msg_id, clock_ack, mac
     ),
     b"\x05\x05\x03\x03003E11111111111111111B8A\r\n": (
         "clock for 0011111111111111",
@@ -1390,6 +1391,11 @@ PARTLY_RESPONSE_MESSAGES = {
         "Clock set 4444444444444444",
         b"000000C1",  # Success ack
         b"0000" + b"00D7" + b"4444444444444444",  # msg_id, ClockAccepted, mac
+    ),
+    b"\x05\x05\x03\x0301015555555555555555": (
+        "Scan configuration ack 5555555555555555",
+        b"000000C1",  # Success ack
+        b"0100" + b"5555555555555555" + b"00BE",  # msg_id, mac, ScanConfigAccepted
     ),
 }
 

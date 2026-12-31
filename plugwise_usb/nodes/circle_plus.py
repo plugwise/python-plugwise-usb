@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+from asyncio import Lock
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 import logging
 
-from ..api import NodeEvent, NodeFeature
+from ..api import NodeEvent, NodeFeature, NodeType
+from ..connection import StickController
 from ..constants import MAX_TIME_DRIFT
+from ..exceptions import MessageError, StickError
 from ..messages.requests import (
     CirclePlusAllowJoiningRequest,
     CirclePlusRealTimeClockGetRequest,
     CirclePlusRealTimeClockSetRequest,
+    CirclePlusTimeBroadcastIntervalRequest,
 )
 from ..messages.responses import NodeResponseType
 from .circle import PlugwiseCircle
@@ -18,6 +23,8 @@ from .helpers import raise_not_loaded
 from .helpers.firmware import CIRCLE_PLUS_FIRMWARE_SUPPORT
 
 _LOGGER = logging.getLogger(__name__)
+
+TIME_BROADCAST_INTERVAL = 60
 
 FEATURES_CIRCLE_PLUS = (
     NodeFeature.RELAY,
@@ -34,15 +41,35 @@ FEATURES_CIRCLE_PLUS = (
 class PlugwiseCirclePlus(PlugwiseCircle):
     """Plugwise Circle+ node."""
 
+    def __init__(
+        self,
+        mac: str,
+        node_type: NodeType,
+        controller: StickController,
+        loaded_callback: Callable[[NodeEvent, str], Awaitable[None]],
+    ) -> None:
+        """Initialize the Circle+ node."""
+        super().__init__(mac, node_type, controller, loaded_callback)
+        self._load_lock = Lock()
+
     async def load(self) -> bool:
         """Load and activate Circle+ node features."""
-        if self._loaded:
-            return True
+        async with self.defer_feature_updates(), self._load_lock:
+            if self._loaded:
+                return True
+            if not await self._load():
+                return False
+        # Notify outside the lock, so subscribers can call load() without deadlocking
+        await self._loaded_callback(NodeEvent.LOADED, self.mac)
+        return True
+
+    async def _load(self) -> bool:
+        """Load the node while holding the load lock."""
+        cache_loaded = False
         if self._cache_enabled:
             _LOGGER.debug("Loading Circle+ node %s from cache", self._mac_in_str)
-            if await self._load_from_cache():
-                self._loaded = True
-        if not self._loaded:
+            cache_loaded = await self._load_from_cache()
+        if not cache_loaded:
             _LOGGER.debug("Retrieving info for Circle+ node %s", self._mac_in_str)
 
             # Check if node is online
@@ -58,13 +85,42 @@ class PlugwiseCirclePlus(PlugwiseCircle):
                 return False
 
         self._loaded = True
+        initialized = False
+        try:
+            self._setup_protocol(CIRCLE_PLUS_FIRMWARE_SUPPORT, FEATURES_CIRCLE_PLUS)
+            initialized = await self._try_initialize()
+            if not initialized:
+                return False
+        finally:
+            if not initialized:
+                self._loaded = False
 
-        self._setup_protocol(CIRCLE_PLUS_FIRMWARE_SUPPORT, FEATURES_CIRCLE_PLUS)
-        if not await self.initialize():
-            return False
-
-        await self._loaded_callback(NodeEvent.LOADED, self.mac)
         return True
+
+    async def initialize(self) -> bool:
+        """Initialize node."""
+        if not await super().initialize():
+            return False
+        await self._set_time_broadcast_interval()
+        return True
+
+    async def _set_time_broadcast_interval(self) -> None:
+        """Enable the time broadcast of the Circle+, as Plugwise Source does."""
+        request = CirclePlusTimeBroadcastIntervalRequest(
+            self._send, self._mac_in_bytes, TIME_BROADCAST_INTERVAL, True
+        )
+        try:
+            response = await request.send()
+        except (MessageError, StickError) as err:
+            _LOGGER.debug("Time broadcast interval request failed: %s", err)
+            response = None
+        if (
+            response is None
+            or response.ack_id != NodeResponseType.TIME_BROADCAST_INTERVAL_ACCEPTED
+        ):
+            _LOGGER.warning(
+                "Failed to set the time broadcast interval of %s", self._mac_in_str
+            )
 
     async def clock_synchronize(self) -> bool:
         """Synchronize realtime clock. Returns true if successful."""
@@ -121,7 +177,7 @@ class PlugwiseCirclePlus(PlugwiseCircle):
             self._send, self._mac_in_bytes, datetime.now(tz=UTC)
         )
         if (node_response := await set_request.send()) is not None:
-            return node_response.ack_id == NodeResponseType.CLOCK_ACCEPTED
+            return node_response.ack_id == NodeResponseType.REAL_TIME_CLOCK_ACCEPTED
         _LOGGER.warning("Failed to sync the clock of %s", self.name)
         return False
 
