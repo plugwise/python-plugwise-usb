@@ -1470,6 +1470,31 @@ class TestStick:
         assert not unrelated
 
     @pytest.mark.asyncio
+    async def test_reused_seq_id_is_not_treated_as_duplicate(self) -> None:
+        """Deliver a response again after the Stick reuses its sequence ID."""
+        receiver = pw_receiver.StickReceiver()
+        received: list[bytes] = []
+
+        async def record_response(response: Any) -> bool:
+            received.append(response.identifier)
+            return True
+
+        unsubscribe = await receiver.subscribe_to_node_responses(record_response)
+        response = pw_responses.NodeSpecificResponse()
+        response.seq_id = b"0004"
+        ack = pw_responses.StickResponse()
+        ack.seq_id = b"0004"
+        ack._ack_id = pw_responses.StickResponseType.ACCEPT.value
+        try:
+            await receiver._notify_node_response_subscribers(response)
+            await receiver._notify_stick_subscribers(ack)
+            await receiver._notify_node_response_subscribers(response)
+        finally:
+            unsubscribe()
+
+        assert received == [b"0003", b"0003"]
+
+    @pytest.mark.asyncio
     async def test_unhandled_node_rejoin_response_is_ignored(self) -> None:
         """Do not retry NodeRejoinResponse when no subscriber is active."""
         receiver = pw_receiver.StickReceiver()

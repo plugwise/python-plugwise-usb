@@ -352,6 +352,14 @@ class StickReceiver(Protocol):
 
     async def _notify_stick_subscribers(self, stick_response: StickResponse) -> None:
         """Call callback for all stick response message subscribers."""
+        if stick_response.ack_id == StickResponseType.ACCEPT.value:
+            # The Stick can restart its sequence counter, so an accepted request
+            # makes earlier responses with the same seq_id no longer duplicates.
+            self._last_processed_messages = [
+                key
+                for key in self._last_processed_messages
+                if key[0] != stick_response.seq_id
+            ]
         await self._stick_subscription_lock.acquire()
         for subscription in self._stick_subscribers_for_requests.values():
             if (
