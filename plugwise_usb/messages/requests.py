@@ -617,6 +617,7 @@ class NodeImagePrepareRequest(PlugwiseRequest):
 
     _identifier = b"000B"
     _reply_identifier = b"0003"
+    _reply_contains_mac = False
 
     async def send(self) -> NodeSpecificResponse | None:
         """Send request."""

@@ -1428,8 +1428,20 @@ class TestStick:
         ]
 
     @pytest.mark.asyncio
-    async def test_mac_scoped_subscriptions_are_strict(self) -> None:
-        """Keep MAC-less replies from MAC subscribers, except for the connect request."""
+    @pytest.mark.parametrize(
+        ("request_class", "response_class"),
+        [
+            (
+                pw_requests.CirclePlusConnectRequest,
+                pw_responses.CirclePlusConnectResponse,
+            ),
+            (pw_requests.NodeImagePrepareRequest, pw_responses.NodeSpecificResponse),
+        ],
+    )
+    async def test_mac_scoped_subscriptions_are_strict(
+        self, request_class: Any, response_class: Any
+    ) -> None:
+        """Keep MAC-less replies from MAC subscribers, except for their request."""
         receiver = pw_receiver.StickReceiver()
         unrelated: list[bytes] = []
 
@@ -1440,19 +1452,17 @@ class TestStick:
         unsubscribe = await receiver.subscribe_to_node_responses(
             record_response, b"1111222233334444"
         )
-        request = pw_requests.CirclePlusConnectRequest(
-            self.dummy_fn, b"1111222233334444"
-        )
+        request = request_class(self.dummy_fn, b"1111222233334444")
         request.seq_id = b"00F2"
         await request.subscribe_to_response(
             receiver.subscribe_to_stick_responses,
             receiver.subscribe_to_node_responses,
         )
-        response = pw_responses.CirclePlusConnectResponse()
+        response = response_class()
         response.seq_id = b"00F2"
         try:
             await receiver._notify_node_response_subscribers(response)
-            assert (await request._response_future).identifier == b"0005"
+            assert request._response_future.done()
         finally:
             request.stop_response_timeout()
             unsubscribe()
