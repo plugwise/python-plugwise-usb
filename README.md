@@ -41,6 +41,11 @@ See the [`plugwise_usb-beta`](https://github.com/plugwise/plugwise_usb-beta) rep
 
 ### Pairing and discovery
 
+Pairing is now available via the Integration Configure button.
+When a Plus-device is already paired, the unpair option is shown. This will unpair the presently paired device and remove it from HA.
+When no device is paired, the pair option is shown. The full 16-character ZigBee MAC must be entered.
+When you only have the last 5 characters available, try putting `000D6F00001` or `000D6F00003` in front of the 5 characters.
+
 After pairing a Plus-device, `Stick.plus_pair_request` refreshes the Stick's
 network state, sets the internal clock of the Plus-device (a failure only logs a
 warning) and starts coordinator and node discovery. It returns `False` if
