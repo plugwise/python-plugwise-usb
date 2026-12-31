@@ -10,10 +10,12 @@ import logging
 from ..api import NodeEvent, NodeFeature, NodeType
 from ..connection import StickController
 from ..constants import MAX_TIME_DRIFT
+from ..exceptions import MessageError, StickError
 from ..messages.requests import (
     CirclePlusAllowJoiningRequest,
     CirclePlusRealTimeClockGetRequest,
     CirclePlusRealTimeClockSetRequest,
+    CirclePlusTimeBroadcastIntervalRequest,
 )
 from ..messages.responses import NodeResponseType
 from .circle import PlugwiseCircle
@@ -21,6 +23,8 @@ from .helpers import raise_not_loaded
 from .helpers.firmware import CIRCLE_PLUS_FIRMWARE_SUPPORT
 
 _LOGGER = logging.getLogger(__name__)
+
+TIME_BROADCAST_INTERVAL = 60
 
 FEATURES_CIRCLE_PLUS = (
     NodeFeature.RELAY,
@@ -89,6 +93,33 @@ class PlugwiseCirclePlus(PlugwiseCircle):
 
         await self._loaded_callback(NodeEvent.LOADED, self.mac)
         return True
+
+    async def initialize(self) -> bool:
+        """Initialize node."""
+        if self._initialized:
+            return True
+        if not await super().initialize():
+            return False
+        await self._set_time_broadcast_interval()
+        return True
+
+    async def _set_time_broadcast_interval(self) -> None:
+        """Enable the time broadcast of the Circle+, as Plugwise Source does."""
+        request = CirclePlusTimeBroadcastIntervalRequest(
+            self._send, self._mac_in_bytes, TIME_BROADCAST_INTERVAL, True
+        )
+        try:
+            response = await request.send()
+        except (MessageError, StickError) as err:
+            _LOGGER.debug("Time broadcast interval request failed: %s", err)
+            response = None
+        if (
+            response is None
+            or response.ack_id != NodeResponseType.TIME_BROADCAST_INTERVAL_ACCEPTED
+        ):
+            _LOGGER.warning(
+                "Failed to set the time broadcast interval of %s", self._mac_in_str
+            )
 
     async def clock_synchronize(self) -> bool:
         """Synchronize realtime clock. Returns true if successful."""

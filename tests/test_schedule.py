@@ -10,6 +10,7 @@ from plugwise_usb.connection import StickController, manager
 from plugwise_usb.exceptions import FeatureError, NodeError, StickError
 from plugwise_usb.messages import requests
 from plugwise_usb.nodes import PlugwiseCircle, get_plugwise_node
+from plugwise_usb.nodes.circle_plus import PlugwiseCirclePlus
 import pytest
 
 from stick_test_data import RESPONSE_MESSAGES
@@ -59,6 +60,7 @@ async def schedule_node(
     serial = MockSerial(responses)
     monkeypatch.setattr(manager, "create_serial_connection", serial.mock_connection)
     monkeypatch.setattr(PlugwiseCircle, "initialize", AsyncMock(return_value=True))
+    monkeypatch.setattr(PlugwiseCirclePlus, "_set_time_broadcast_interval", AsyncMock())
 
     controller = StickController()
     await controller.connect_to_stick("test_port")

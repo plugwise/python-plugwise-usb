@@ -603,6 +603,37 @@ async def test_circle_plus_clock_sync_acknowledgement(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ack_id", [b"00F1", b"00E2", None, StickError])
+async def test_circle_plus_initialize_sets_time_broadcast_interval(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    ack_id: bytes | type[StickError] | None,
+) -> None:
+    """Initializing sends the time broadcast interval, without depending on it."""
+    reply: Mock | type[StickError] | None = StickError
+    if ack_id is None:
+        reply = None
+    elif isinstance(ack_id, bytes):
+        reply = Mock(spec=NodeResponse, ack_id=ack_id)
+    controller = SimpleNamespace(
+        send=AsyncMock(side_effect=[reply]),
+        subscribe_to_messages=AsyncMock(),
+    )
+    node = PlugwiseCirclePlus(MAC, NodeType.CIRCLE_PLUS, controller, AsyncMock())
+    monkeypatch.setattr(
+        circle.PlugwiseCircle, "initialize", AsyncMock(return_value=True)
+    )
+
+    assert await node.initialize()
+
+    request = controller.send.await_args.args[0]
+    assert request.serialize()[4:-6] == f"004A{MAC}3C01".encode()
+    assert ("Failed to set the time broadcast interval" in caplog.text) is (
+        ack_id != b"00F1"
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("already_running", [False, True])
 async def test_failed_calibration_is_retried_until_circle_plus_loads(
     monkeypatch: pytest.MonkeyPatch,
@@ -634,6 +665,7 @@ async def test_failed_calibration_is_retried_until_circle_plus_loads(
     )
     monkeypatch.setattr(node, "clock_synchronize", AsyncMock(return_value=True))
     monkeypatch.setattr(node, "_clock_synchronize_scheduler", AsyncMock())
+    monkeypatch.setattr(node, "_set_time_broadcast_interval", AsyncMock())
 
     def response(gain_a: float) -> SimpleNamespace:
         return SimpleNamespace(

@@ -6,6 +6,7 @@
 - Plus-device pairing: retry up to 5 times until the Stick reports the Plus-device, and set the internal clock of the paired Plus-device
 - Add unpairing of the Stick from its network
 - Fix Circle+ real-time clock synchronization acknowledgement
+- Enable the time broadcast of the Circle+ (`004A` with Ack `00F1`) each time it loads, as Plugwise Source does
 - Log failed updates of awake battery powered nodes and retry at the next awake
 - Add async cache reconfiguration to safely drain pending saves before changing cache settings
 

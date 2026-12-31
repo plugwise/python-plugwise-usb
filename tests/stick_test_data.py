@@ -605,6 +605,11 @@ RESPONSE_MESSAGES = {
         b"000000C1",  # Success ack
         b"0000" + b"00DF" + b"0098765432101234",  # msg_id, clock_ack, mac
     ),
+    b"\x05\x05\x03\x03004A00987654321012343C01324E\r\n": (
+        "Circle+ time broadcast interval for 0098765432101234",
+        b"000000C1",  # Success ack
+        b"0000" + b"00F1" + b"0098765432101234",  # msg_id, ack, mac
+    ),
     b"\x05\x05\x03\x0300281111111111111111003010053101261F3D\r\n": (
         "Circle+ Realtime set clock at month-end for 1111111111111111",
         b"000000C1",  # Success ack

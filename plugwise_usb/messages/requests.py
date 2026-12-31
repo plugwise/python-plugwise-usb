@@ -1036,6 +1036,38 @@ class CirclePlusRealTimeClockSetRequest(PlugwiseRequest):
         )
 
 
+class CirclePlusTimeBroadcastIntervalRequest(PlugwiseRequest):
+    """Set the interval at which the Circle+ broadcasts the time.
+
+    Supported protocols : 1.0, 2.0
+    Response message    : NodeResponse
+    """
+
+    _identifier = b"004A"
+
+    def __init__(
+        self,
+        send_fn: Callable[[PlugwiseRequest, bool], Awaitable[PlugwiseResponse | None]],
+        mac: bytes,
+        interval: int,
+        enabled: bool,
+    ):
+        """Initialize CirclePlusTimeBroadcastIntervalRequest message object."""
+        super().__init__(send_fn, mac)
+        self._args += [Int(interval, 2), Int(int(enabled), 2)]
+
+    async def send(self) -> NodeResponse | None:
+        """Send request."""
+        result = await self._send_request()
+        if isinstance(result, NodeResponse):
+            return result
+        if result is None:
+            return None
+        raise MessageError(
+            f"Invalid response message. Received {result.__class__.__name__}, expected NodeResponse"
+        )
+
+
 class CirclePlusRealTimeClockGetRequest(PlugwiseRequest):
     """Request current real time clock of CirclePlus.
 
