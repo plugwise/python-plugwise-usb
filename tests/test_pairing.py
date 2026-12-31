@@ -726,9 +726,9 @@ class TestStick:
             nonlocal unsubscribed
             unsubscribed = True
 
-        async def subscribe_to_node_specific_response() -> tuple[
-            asyncio.Future[Any], Callable[[], None]
-        ]:
+        async def subscribe_to_node_specific_response(
+            _: Any,
+        ) -> tuple[asyncio.Future[Any], Callable[[], None]]:
             return node_specific_future, unsubscribe
 
         class StubNetworkInfoRequest:
