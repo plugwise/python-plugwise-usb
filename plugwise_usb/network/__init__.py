@@ -58,8 +58,9 @@ class StickNetwork:
         """Initialize the USB-Stick zigbee network class."""
         self._controller = controller
         self._cache_lock = Lock()
+        self.mac_coordinator = controller.mac_coordinator
         self._register = StickNetworkRegister(
-            bytes(controller.mac_coordinator, encoding=UTF8),
+            bytes(self.mac_coordinator, encoding=UTF8),
             controller.send,
             self._cache_lock,
         )

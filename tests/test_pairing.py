@@ -648,6 +648,38 @@ class TestStick:
         assert unsubscribe not in new_network.node_event_subscribers
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("coordinator", "replaced"),
+        [
+            ("000D6F0000138B3F", False),
+            ("0098765432101234", True),
+            (None, True),
+        ],
+    )
+    async def test_initialize_replaces_stale_network(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        coordinator: str | None,
+        replaced: bool,
+    ) -> None:
+        """Discard the network when the coordinator changes or disappears."""
+        stick = pw_stick.Stick(port="test_port", cache_enabled=False)
+        stick._controller = MagicMock(  # noqa: SLF001
+            mac_coordinator="000D6F0000138B3F", initialize_stick=AsyncMock()
+        )
+        monkeypatch.setattr(type(stick), "is_connected", True)
+        old_network = await stick._create_network()  # noqa: SLF001
+        monkeypatch.setattr(old_network, "stop", AsyncMock())
+        monkeypatch.setattr(old_network, "clear_cache", AsyncMock())
+        stick._controller.mac_coordinator = coordinator  # noqa: SLF001
+
+        assert await stick.initialize() is (coordinator is not None)
+
+        assert (stick._network is not old_network) is replaced  # noqa: SLF001
+        assert (stick._network is None) is (coordinator is None)  # noqa: SLF001
+        assert old_network.stop.await_count == int(replaced)
+
+    @pytest.mark.asyncio
     async def test_disconnect_after_failed_network_stop(self) -> None:
         """Close the connection even when stopping the network fails."""
         stick = pw_stick.Stick(port="test_port", cache_enabled=False)

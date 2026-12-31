@@ -396,8 +396,11 @@ class Stick:
         if create_root_cache_folder is not None:
             self._create_root_cache_folder = create_root_cache_folder
         await self._controller.initialize_stick()
+        coordinator = self._controller.mac_coordinator
+        if self._network is not None and self._network.mac_coordinator != coordinator:
+            await self._discard_network()
         # Check if network is offline = StickInitShortResponse
-        if self._controller.mac_coordinator is None:
+        if coordinator is None:
             return False
 
         if self._network is None:
