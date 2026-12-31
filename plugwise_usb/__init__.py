@@ -22,7 +22,7 @@ from .exceptions import (
     StickError,
     SubscriptionError,
 )
-from .network import StickNetwork
+from .network import NodeEventSubscribers, StickNetwork
 
 FuncT = TypeVar("FuncT", bound=Callable[..., Any])
 
@@ -67,6 +67,7 @@ class Stick:
         self._loop = get_running_loop()
         self._controller = StickController()
         self._network: StickNetwork | None = None
+        self._node_event_subscribers: NodeEventSubscribers = {}
         self._cache_enabled = cache_enabled
         self._cache_config_lock = Lock()
         self._port = port
@@ -278,8 +279,10 @@ class Stick:
         if not self.is_connected:
             await self.connect()
         if not self.is_initialized:
-            initialized = await self.initialize()
-        if initialized and discover:
+            await self.initialize()
+        if not self.network_state:
+            return
+        if discover:
             await self.start_network()
             await self.discover_coordinator()
             await self.discover_nodes()
@@ -316,6 +319,33 @@ class Stick:
         """
         await self._controller.unpair_stick()
         _LOGGER.info("The Stick has been unpaired")
+        await self._discard_network()
+
+    async def _discard_network(self) -> None:
+        """Stop and forget the network of a previous coordinator."""
+        if (network := self._network) is None:
+            return
+        self._network = None
+        # Subscriptions carry over to the next network
+        self._node_event_subscribers = network.node_event_subscribers
+        try:
+            try:
+                await network.stop()
+            finally:
+                await network.clear_cache()
+        except (CacheError, OSError) as exc:
+            _LOGGER.warning("Failed to clean up the cache of the old network: %s", exc)
+
+    async def _create_network(self) -> StickNetwork:
+        network = StickNetwork(self._controller)
+        network.node_event_subscribers = self._node_event_subscribers
+        network.cache_folder = self._cache_folder
+        network.cache_folder_create = self._create_root_cache_folder
+        network.cache_enabled = self._cache_enabled
+        self._network = network
+        if self._cache_enabled:
+            await network.initialize_cache()
+        return network
 
     async def plus_pair_request(self, mac: str) -> bool:
         """Pair a Plus device and start network discovery.
@@ -371,12 +401,7 @@ class Stick:
             return False
 
         if self._network is None:
-            self._network = StickNetwork(self._controller)
-            self._network.cache_folder = self._cache_folder
-            self._network.cache_folder_create = self._create_root_cache_folder
-            self._network.cache_enabled = self._cache_enabled
-            if self._cache_enabled:
-                await self._network.initialize_cache()
+            await self._create_network()
 
         return True
 
@@ -384,14 +409,8 @@ class Stick:
     @raise_not_initialized
     async def start_network(self) -> None:
         """Start zigbee network."""
-        if self._network is None:
-            self._network = StickNetwork(self._controller)
-            self._network.cache_folder = self._cache_folder
-            self._network.cache_folder_create = self._create_root_cache_folder
-            self._network.cache_enabled = self._cache_enabled
-            if self._cache_enabled:
-                await self._network.initialize_cache()
-        await self._network.start()
+        network = self._network or await self._create_network()
+        await network.start()
 
     @raise_not_connected
     @raise_not_initialized
@@ -449,6 +468,8 @@ class Stick:
 
     async def disconnect(self) -> None:
         """Disconnect from USB-Stick."""
-        if self._network is not None:
-            await self._network.stop()
-        await self._controller.disconnect_from_stick()
+        try:
+            if self._network is not None:
+                await self._network.stop()
+        finally:
+            await self._controller.disconnect_from_stick()

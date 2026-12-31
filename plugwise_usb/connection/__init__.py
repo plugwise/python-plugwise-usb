@@ -196,6 +196,8 @@ class StickController:
             # Replace first 2 characters by 00 for mac of circle+ node
             self._mac_nc = init_response.mac_network_controller
             self._network_id = init_response.network_id
+        else:
+            self._forget_network()
 
         self._is_initialized = True
 
@@ -274,7 +276,7 @@ class StickController:
             asyncio.get_running_loop().create_future()
         )
 
-        async def receive_response(
+        async def receive_response(  # NOSONAR - subscribers must be awaitable
             response: PlugwiseResponse,
         ) -> bool:
             if isinstance(response, NodeSpecificResponse) and (
@@ -393,10 +395,15 @@ class StickController:
             )
             _, _, init_response, last_sent_at = await self._network_info_init_round()
             if init_response is not None and not init_response.network_online:
-                self._network_online = False
+                self._forget_network()
                 return
 
         raise NodeError("Unpairing failed, the Stick still reports a network")
+
+    def _forget_network(self) -> None:
+        self._network_online = False
+        self._mac_nc = None
+        self._network_id = None
 
     async def set_plus_device_clock(self, mac: str) -> bool:
         """Set the internal clock of a newly paired Plus-device."""
@@ -409,8 +416,8 @@ class StickController:
         )
         try:
             response = await request.send()
-        except MessageError as exc:
-            _LOGGER.debug("Invalid reply to CircleClockSetRequest: %s", exc)
+        except (MessageError, StickError) as exc:
+            _LOGGER.debug("CircleClockSetRequest failed: %s", exc)
             return False
         return (
             response is not None and response.ack_id == NodeResponseType.CLOCK_ACCEPTED
@@ -450,9 +457,14 @@ class StickController:
             try:
                 _LOGGER.debug("Pairing sending StickInitRequest after network refresh")
                 init_request = StickInitRequest(self.send)
-                await init_request.send()
+                init_response = await init_request.send()
             except MessageError as exc:
                 raise NodeError(f"Pairing failed: {exc}") from exc
+            if type(init_response) is not StickInitShortResponse:
+                raise NodeError(
+                    "Pairing failed, StickInitShortResponse was not received "
+                    "after network refresh"
+                )
         finally:
             unsubscribe()
 

@@ -465,7 +465,11 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
         )
         self._initialized = True
         if self._node_cache.states:
-            await self.save_cache(trigger_only=False)
+            try:
+                await self.save_cache(trigger_only=False)
+            except BaseException:
+                self._initialized = False
+                raise
 
     async def _available_update_state(
         self, available: bool, timestamp: datetime | None = None

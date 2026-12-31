@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 import random
 from typing import Any
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
@@ -1829,7 +1829,8 @@ class TestStick:
         controller = MockStickController()
 
         async def loaded_callback(event: Any, mac: str) -> None:
-            assert event is not None and mac
+            assert event is not None
+            assert mac
 
         node = pw_node.PlugwiseBaseNode(
             "0123456789ABCDEF",
@@ -1850,6 +1851,54 @@ class TestStick:
         ) == "firmware;2024-1-1-0-0-0\n"
 
     @pytest.mark.asyncio
+    async def test_node_initialize_retries_after_failed_cache_write(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Stay uninitialized when the cache cannot be written."""
+        node = pw_node.PlugwiseBaseNode(
+            "0123456789ABCDEF",
+            pw_api.NodeType.CIRCLE,
+            MockStickController(),
+            AsyncMock(),
+        )
+        node.cache_enabled = True
+        node._set_cache("firmware", "2024-1-1-0-0-0")
+        monkeypatch.setattr(
+            node,
+            "save_cache",
+            AsyncMock(side_effect=[pw_exceptions.CacheError("disk full"), None]),
+        )
+
+        with pytest.raises(pw_exceptions.CacheError):
+            await node.initialize()
+        assert not node._initialized
+
+        await node.initialize()
+        assert node._initialized
+
+    @pytest.mark.asyncio
+    async def test_circle_load_retries_failed_initialize(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Report a failed initialization and retry it on the next load."""
+        node = pw_circle.PlugwiseCircle(
+            "0123456789ABCDEF",
+            pw_api.NodeType.CIRCLE,
+            MockStickController(),
+            AsyncMock(),
+        )
+        node._loaded = True
+        initialize = AsyncMock(
+            side_effect=[pw_exceptions.StickError("no reply"), False, True]
+        )
+        monkeypatch.setattr(node, "initialize", initialize)
+
+        assert await node.load() is False
+        assert await node.load() is False
+        assert await node.load() is True
+        assert node.is_loaded
+
+    @pytest.mark.asyncio
     async def test_circle_unload_writes_cache_before_clearing_loaded(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -1857,7 +1906,8 @@ class TestStick:
         controller = MockStickController()
 
         async def loaded_callback(event: Any, mac: str) -> None:
-            assert event is not None and mac
+            assert event is not None
+            assert mac
 
         async def save_energy_cache() -> None:
             pass

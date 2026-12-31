@@ -27,6 +27,7 @@ pw_network_cache = importlib.import_module("plugwise_usb.network.cache")
 pw_node_cache = importlib.import_module("plugwise_usb.nodes.helpers.cache")
 pw_receiver = importlib.import_module("plugwise_usb.connection.receiver")
 pw_sender = importlib.import_module("plugwise_usb.connection.sender")
+pw_util = importlib.import_module("plugwise_usb.helpers.util")
 pw_requests = importlib.import_module("plugwise_usb.messages.requests")
 pw_responses = importlib.import_module("plugwise_usb.messages.responses")
 pw_msg_properties = importlib.import_module("plugwise_usb.messages.properties")
@@ -532,6 +533,8 @@ class TestStick:
         controller = pw_connection.StickController()
         controller._is_initialized = True  # noqa: SLF001
         controller._network_online = True  # noqa: SLF001
+        controller._mac_nc = "000D6F0000138B3F"  # noqa: SLF001
+        controller._network_id = 1  # noqa: SLF001
         rounds = iter(online_rounds)
 
         async def init_round() -> tuple[None, bool, Any, None]:
@@ -551,6 +554,112 @@ class TestStick:
 
         assert controller._network_online is not succeeds  # noqa: SLF001
         assert next(rounds, "done") == "done"
+        assert (controller._mac_nc is None) is succeeds  # noqa: SLF001
+        assert (controller._network_id is None) is succeeds  # noqa: SLF001
+
+    @pytest.mark.asyncio
+    async def test_offline_stick_forgets_coordinator(self) -> None:
+        """Do not keep a coordinator when initialization reports offline."""
+        controller = pw_connection.StickController()
+        controller._manager = MagicMock(is_connected=True)  # noqa: SLF001
+        response = MagicMock(
+            spec=pw_responses.StickInitShortResponse,
+            mac_decoded="000D6F0004B10E75",
+            network_online=False,
+        )
+        controller._queue = MagicMock(  # noqa: SLF001
+            is_running=True, submit=AsyncMock(return_value=response)
+        )
+        controller._mac_nc = "000D6F0000138B3F"  # noqa: SLF001
+        controller._network_id = 1  # noqa: SLF001
+
+        await controller.initialize_stick(node_info=False)
+
+        assert controller._mac_nc is None  # noqa: SLF001
+        assert controller._network_id is None  # noqa: SLF001
+
+    @pytest.mark.parametrize(
+        ("mac", "valid"),
+        [
+            ("000D6F0000138B3F", True),
+            ("000D6F0000138B3", False),
+            ("000D6F0000138B3F0", False),
+            ("000d6f0000138b3f", False),
+            ("000D6F0000138B3F\n", False),
+            (None, False),
+        ],
+    )
+    def test_validate_mac(self, mac: str | None, valid: bool) -> None:
+        """Accept 16 hexadecimal characters only."""
+        assert pw_util.validate_mac(mac) is valid
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("initialized", "online", "discovers"),
+        [(True, True, True), (True, False, False), (False, False, False)],
+    )
+    async def test_setup_skips_offline_network(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        initialized: bool,
+        online: bool,
+        discovers: bool,
+    ) -> None:
+        """Only discover nodes on an online network."""
+        stick = pw_stick.Stick(port="test_port", cache_enabled=False)
+        stick._controller = MagicMock(  # noqa: SLF001
+            is_initialized=initialized, network_online=online
+        )
+        monkeypatch.setattr(type(stick), "is_connected", True)
+        monkeypatch.setattr(stick, "initialize", AsyncMock())
+        monkeypatch.setattr(stick, "start_network", AsyncMock())
+        monkeypatch.setattr(stick, "discover_coordinator", AsyncMock())
+        discover = AsyncMock()
+        load = AsyncMock()
+        monkeypatch.setattr(stick, "discover_nodes", discover)
+        monkeypatch.setattr(stick, "load_nodes", load)
+
+        await stick.setup()
+
+        assert discover.await_count == load.await_count == int(discovers)
+
+    @pytest.mark.asyncio
+    async def test_unpair_replaces_network(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Discard the old network and keep the node event subscriptions."""
+        stick = pw_stick.Stick(port="test_port", cache_enabled=False)
+        stick._controller = MagicMock(  # noqa: SLF001
+            mac_coordinator="000D6F0000138B3F", unpair_stick=AsyncMock()
+        )
+        old_network = await stick._create_network()  # noqa: SLF001
+        unsubscribe = old_network.subscribe_to_node_events(AsyncMock(), ())
+        stop = AsyncMock()
+        monkeypatch.setattr(old_network, "stop", stop)
+        monkeypatch.setattr(old_network, "clear_cache", AsyncMock())
+
+        await stick._discard_network()  # noqa: SLF001
+        new_network = await stick._create_network()  # noqa: SLF001
+
+        stop.assert_awaited_once()
+        assert new_network is not old_network
+        assert unsubscribe in new_network.node_event_subscribers
+        unsubscribe()
+        assert unsubscribe not in new_network.node_event_subscribers
+
+    @pytest.mark.asyncio
+    async def test_disconnect_after_failed_network_stop(self) -> None:
+        """Close the connection even when stopping the network fails."""
+        stick = pw_stick.Stick(port="test_port", cache_enabled=False)
+        stick._controller = MagicMock(disconnect_from_stick=AsyncMock())  # noqa: SLF001
+        stick._network = MagicMock(  # noqa: SLF001
+            stop=AsyncMock(side_effect=pw_exceptions.CacheError("disk full"))
+        )
+
+        with pytest.raises(pw_exceptions.CacheError):
+            await stick.disconnect()
+
+        stick._controller.disconnect_from_stick.assert_awaited_once()  # noqa: SLF001
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -586,6 +695,20 @@ class TestStick:
         assert await controller.set_plus_device_clock("000D6F0000138B3F") is expected
         # Frame as captured from Plugwise Source
         assert b"0016000D6F0000138B3F1A0CA545FFFFFFFF090915034157" in requests[0]
+
+    @pytest.mark.asyncio
+    async def test_set_plus_device_clock_unanswered(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Report an unanswered clock request as failed."""
+        controller = pw_connection.StickController()
+        monkeypatch.setattr(
+            controller,
+            "send",
+            AsyncMock(side_effect=pw_exceptions.StickError("no reply")),
+        )
+
+        assert await controller.set_plus_device_clock("000D6F0000138B3F") is False
 
     @pytest.mark.asyncio
     async def test_pair_plus_refresh_requires_node_specific_response(
@@ -701,7 +824,7 @@ class TestStick:
                 return
             if identifier == b"000A":
                 init_requests += 1
-                if init_requests <= 2:
+                if init_requests <= 3:
                     transport._seq_id = inc_seq_id(transport._seq_id)
                     seq_id = transport._seq_id
                     transport.message_response(b"000000C1", seq_id)

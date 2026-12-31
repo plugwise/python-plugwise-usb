@@ -35,6 +35,14 @@ from ..nodes import get_plugwise_node
 from .registry import StickNetworkRegister
 
 _LOGGER = logging.getLogger(__name__)
+
+type NodeEventSubscribers = dict[
+    Callable[[], None],
+    tuple[
+        Callable[[NodeEvent, str], Coroutine[Any, Any, None]],
+        tuple[NodeEvent, ...],
+    ],
+]
 # endregion
 
 
@@ -66,13 +74,7 @@ class StickNetwork:
         self._nodes: dict[str, PlugwiseNode] = {}
         self._awake_discovery: dict[str, datetime] = {}
 
-        self._node_event_subscribers: dict[
-            Callable[[], None],
-            tuple[
-                Callable[[NodeEvent, str], Coroutine[Any, Any, None]],
-                tuple[NodeEvent, ...],
-            ],
-        ] = {}
+        self.node_event_subscribers: NodeEventSubscribers = {}
 
         self._unsubscribe_stick_event: Callable[[], None] | None = None
         self._unsubscribe_node_awake: Callable[[], None] | None = None
@@ -542,7 +544,12 @@ class StickNetwork:
 
     async def _unload_discovered_nodes(self) -> None:
         """Unload all nodes."""
-        await gather(*[node.unload() for node in self._nodes.values()])
+        results = await gather(
+            *[node.unload() for node in self._nodes.values()], return_exceptions=True
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     # endregion
 
@@ -599,8 +606,10 @@ class StickNetwork:
             self._discover_stragglers_task.cancel()
         self._is_running = False
         self._unsubscribe_to_protocol_events()
-        await self._unload_discovered_nodes()
-        self._register.stop()
+        try:
+            await self._unload_discovered_nodes()
+        finally:
+            self._register.stop()
         _LOGGER.debug("Stopping finished")
 
     # endregion
@@ -662,9 +671,9 @@ class StickNetwork:
 
         def remove_subscription() -> None:
             """Remove stick event subscription."""
-            self._node_event_subscribers.pop(remove_subscription)
+            self.node_event_subscribers.pop(remove_subscription)
 
-        self._node_event_subscribers[remove_subscription] = (
+        self.node_event_subscribers[remove_subscription] = (
             node_event_callback,
             events,
         )
@@ -673,7 +682,7 @@ class StickNetwork:
     async def _notify_node_event_subscribers(self, event: NodeEvent, mac: str) -> None:
         """Call callback for node event subscribers."""
         callback_list: list[Coroutine[Any, Any, None]] = []
-        for callback, events in self._node_event_subscribers.values():
+        for callback, events in self.node_event_subscribers.values():
             if event in events:
                 _LOGGER.debug("Publish %s for %s", event, mac)
                 callback_list.append(callback(event, mac))

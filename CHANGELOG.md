@@ -9,6 +9,9 @@
   - Enable the time broadcast of the Circle+ (`004A` with Ack `00F1`) each time it loads, as Plugwise Source does
   - Log failed updates of awake battery powered nodes and retry at the next awake
   - Add async cache reconfiguration to safely drain pending saves before changing cache settings
+  - Discard the old network and its cache after unpairing, and do not discover nodes while the Stick has no network
+  - Require 16 character MACs, and retry Circles which failed to initialize
+  - Clean up the network and connection when writing the cache fails
 
 ## v0.48.0 - 2026-12-05
 

@@ -1013,10 +1013,13 @@ class PlugwiseCircle(PlugwiseBaseNode):
         _LOGGER.warning("Failed to sync the clock of %s", self.name)
         return False
 
-    async def load(self) -> None:
-        """Load and activate Circle node features."""
+    async def load(self) -> bool:
+        """Load and activate Circle node features.
+
+        Return False when initialization failed, so it gets retried.
+        """
         if self._loaded:
-            return
+            return await self._try_initialize()
 
         if self._cache_enabled:
             _LOGGER.debug("Loading Circle node %s from cache", self._mac_in_str)
@@ -1041,7 +1044,15 @@ class PlugwiseCircle(PlugwiseBaseNode):
 
         self._setup_protocol(CIRCLE_FIRMWARE_SUPPORT, CIRCLE_FEATURES)
         await self._loaded_callback(NodeEvent.LOADED, self.mac)
-        await self.initialize()
+        return await self._try_initialize()
+
+    async def _try_initialize(self) -> bool:
+        """Initialize node, report a communication failure as False."""
+        try:
+            return await self.initialize()
+        except (MessageError, StickError) as exc:
+            _LOGGER.debug("Failed to initialize %s: %s", self._mac_in_str, exc)
+            return False
 
     async def _load_from_cache(self) -> bool:
         """Load states from previous cached information. Returns True if successful."""
@@ -1350,13 +1361,10 @@ class PlugwiseCircle(PlugwiseBaseNode):
 
     async def _relay_init_update_state(self, state: bool | RelayInitState) -> None:
         """Process relay init state update."""
-        relay_state = (
-            RelayInitState.ON
-            if state is True
-            else RelayInitState.OFF
-            if state is False
-            else RelayInitState(state)
-        )
+        if isinstance(state, bool):
+            relay_state = RelayInitState.ON if state else RelayInitState.OFF
+        else:
+            relay_state = RelayInitState(state)
         state_update = False
         if relay_state == RelayInitState.ON:
             self._set_cache(CACHE_RELAY_INIT, "True")
