@@ -63,6 +63,7 @@ class PlugwiseRequest(PlugwiseMessage):
 
     _reply_identifier: bytes | None = b"0000"
     _reply_identifier_2: bytes | None = None
+    _reply_contains_mac: bool = True
 
     def __init__(
         self,
@@ -194,7 +195,7 @@ class PlugwiseRequest(PlugwiseMessage):
         )
         self._unsubscribe_node_response = await node_subscription_fn(
             self.process_node_response,
-            self._mac,
+            self._mac if self._reply_contains_mac else None,
             reply_identifiers,
             self._seq_id,
         )
@@ -425,6 +426,7 @@ class CirclePlusConnectRequest(PlugwiseRequest):
 
     _identifier = b"0004"
     _reply_identifier = b"0005"
+    _reply_contains_mac = False
 
     def __init__(
         self,

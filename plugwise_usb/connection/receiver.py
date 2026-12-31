@@ -446,7 +446,6 @@ class StickReceiver(Protocol):
         for node_subscription in self._node_response_subscribers.values():
             if (
                 node_subscription.mac is not None
-                and node_response._mac is not None
                 and node_subscription.mac != node_response._mac
             ):
                 continue

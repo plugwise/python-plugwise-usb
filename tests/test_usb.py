@@ -1428,6 +1428,38 @@ class TestStick:
         ]
 
     @pytest.mark.asyncio
+    async def test_mac_scoped_subscriptions_are_strict(self) -> None:
+        """Keep MAC-less replies from MAC subscribers, except for the connect request."""
+        receiver = pw_receiver.StickReceiver()
+        unrelated: list[bytes] = []
+
+        async def record_response(response: Any) -> bool:
+            unrelated.append(response.identifier)
+            return True
+
+        unsubscribe = await receiver.subscribe_to_node_responses(
+            record_response, b"1111222233334444"
+        )
+        request = pw_requests.CirclePlusConnectRequest(
+            self.dummy_fn, b"1111222233334444"
+        )
+        request.seq_id = b"00F2"
+        await request.subscribe_to_response(
+            receiver.subscribe_to_stick_responses,
+            receiver.subscribe_to_node_responses,
+        )
+        response = pw_responses.CirclePlusConnectResponse()
+        response.seq_id = b"00F2"
+        try:
+            await receiver._notify_node_response_subscribers(response)
+            assert (await request._response_future).identifier == b"0005"
+        finally:
+            request.stop_response_timeout()
+            unsubscribe()
+
+        assert not unrelated
+
+    @pytest.mark.asyncio
     async def test_unhandled_node_rejoin_response_is_ignored(self) -> None:
         """Do not retry NodeRejoinResponse when no subscriber is active."""
         receiver = pw_receiver.StickReceiver()
