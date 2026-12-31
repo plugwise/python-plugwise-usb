@@ -1113,7 +1113,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
     async def initialize(self) -> bool:
         """Initialize node."""
         # _initialized is set before the cache is flushed, so concurrent callers must wait
-        async with self._initialize_lock:
+        async with self.defer_feature_updates(), self._initialize_lock:
             return await self._initialize()
 
     async def _initialize(self) -> bool:

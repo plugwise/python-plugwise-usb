@@ -54,7 +54,7 @@ class PlugwiseCirclePlus(PlugwiseCircle):
 
     async def load(self) -> bool:
         """Load and activate Circle+ node features."""
-        async with self._load_lock:
+        async with self.defer_feature_updates(), self._load_lock:
             if self._loaded:
                 return True
             if not await self._load():

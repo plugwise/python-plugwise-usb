@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 from plugwise_usb import Stick
-from plugwise_usb.api import NodeEvent, NodeType
+from plugwise_usb.api import NodeEvent, NodeFeature, NodeType
 from plugwise_usb.exceptions import CacheError, StickError
 import plugwise_usb.helpers.cache as cache_module
 from plugwise_usb.messages.responses import NodeResponse
@@ -764,6 +764,35 @@ async def test_concurrent_initialization_waits_for_cache_flush(
         await first
     assert await second
     assert node.initialized
+
+
+@pytest.mark.asyncio
+async def test_feature_subscriber_can_call_load_during_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Feature updates raised while locked must not deadlock a subscriber."""
+    controller = SimpleNamespace(send=AsyncMock(), subscribe_to_messages=AsyncMock())
+    node = PlugwiseCirclePlus(MAC, NodeType.CIRCLE_PLUS, controller, AsyncMock())
+    node.cache_enabled = True
+    node._calibration = Mock()
+    node._clock_synchronize_task = Mock(done=Mock(return_value=False))
+    updates: list[tuple[str, bool]] = []
+
+    async def publish(state: str) -> bool:
+        await node.publish_feature_update_to_subscribers(NodeFeature.RELAY, state)
+        return True
+
+    async def subscriber(feature: NodeFeature, state: str) -> None:
+        updates.append((state, await node.load()))
+
+    node.subscribe_to_feature_update(subscriber, (NodeFeature.RELAY,))
+    monkeypatch.setattr(node, "_load_from_cache", lambda: publish("cache"))
+    monkeypatch.setattr(node, "clock_synchronize", lambda: publish("clock"))
+    monkeypatch.setattr(node, "_relay_init_get", AsyncMock())
+    monkeypatch.setattr(node, "_set_time_broadcast_interval", AsyncMock())
+
+    assert await asyncio.wait_for(node.load(), timeout=2)
+    assert updates == [("cache", True), ("clock", True)]
 
 
 @pytest.mark.asyncio
