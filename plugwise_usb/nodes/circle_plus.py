@@ -84,7 +84,7 @@ class PlugwiseCirclePlus(PlugwiseCircle):
         initialized = False
         try:
             self._setup_protocol(CIRCLE_PLUS_FIRMWARE_SUPPORT, FEATURES_CIRCLE_PLUS)
-            initialized = await self.initialize()
+            initialized = await self._try_initialize()
             if not initialized:
                 return False
         finally:
@@ -96,9 +96,7 @@ class PlugwiseCirclePlus(PlugwiseCircle):
 
     async def initialize(self) -> bool:
         """Initialize node."""
-        if self._initialized:
-            return True
-        if not await super().initialize():
+        if not self._initialized and not await super().initialize():
             return False
         await self._set_time_broadcast_interval()
         return True

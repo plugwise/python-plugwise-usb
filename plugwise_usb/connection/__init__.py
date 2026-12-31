@@ -424,17 +424,17 @@ class StickController:
         )
 
     async def _refresh_plus_pairing(self) -> None:
+        info_request = StickNetworkInfoRequest(self.send)
         (
             node_specific_future,
             unsubscribe,
-        ) = await self._subscribe_to_node_specific_response()
+        ) = await self._subscribe_to_node_specific_response(info_request)
         try:
             _LOGGER.debug(
                 "Pairing refreshing network information after first "
                 "CirclePlusConnectRequest"
             )
             try:
-                info_request = StickNetworkInfoRequest(self.send)
                 info_response = await info_request.send()
             except MessageError as exc:
                 raise NodeError(f"Pairing failed: {exc}") from exc
@@ -497,9 +497,12 @@ class StickController:
             init_response = await init_request.send()
         except MessageError as exc:
             raise NodeError(f"Pairing failed: {exc}") from exc
-        if not isinstance(init_response, StickInitResponse):
+        if (
+            not isinstance(init_response, StickInitResponse)
+            or not init_response.network_online
+        ):
             raise NodeError(
-                "Pairing failed, Stick did not return a full initialization response"
+                "Pairing failed, Stick did not confirm an online network"
             ) from None
         _LOGGER.debug("Pairing confirmed by StickInitResponse")
 

@@ -409,6 +409,8 @@ class Stick:
     @raise_not_initialized
     async def start_network(self) -> None:
         """Start zigbee network."""
+        if self.mac_coordinator is None:
+            raise StickError("Cannot start network without a paired coordinator")
         network = self._network or await self._create_network()
         await network.start()
 
