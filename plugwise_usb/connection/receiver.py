@@ -18,6 +18,7 @@ and publish detected connection status changes
 from __future__ import annotations
 
 from asyncio import (
+    BaseTransport,
     Future,
     Lock,
     PriorityQueue,
@@ -31,7 +32,7 @@ from asyncio import (
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 import logging
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from serialx import SerialTransport
 
@@ -143,10 +144,10 @@ class StickReceiver(Protocol):
         """Return current connection state of the USB-Stick."""
         return self._connection_state
 
-    def connection_made(self, transport: SerialTransport) -> None:
+    def connection_made(self, transport: BaseTransport) -> None:
         """Call when the serial connection to USB-Stick is established."""
         _LOGGER.info("Connection made")
-        self._transport = transport
+        self._transport = cast(SerialTransport, transport)
         if self._connected_future is not None and not self._connected_future.done():
             self._connected_future.set_result(True)
         self._connection_state = True
@@ -435,6 +436,92 @@ class StickReceiver(Protocol):
         _LOGGER.debug("node subscription created for %s - %s", mac, seq_id)
         return remove_listener
 
+    def _node_subscription_matches(
+        self,
+        subscription: NodeResponseSubscription,
+        node_response: PlugwiseResponse,
+    ) -> bool:
+        """Return whether a node subscription accepts a response."""
+        if subscription.mac is not None and subscription.mac != node_response._mac:
+            return False
+        if (
+            subscription.response_ids is not None
+            and node_response.identifier not in subscription.response_ids
+        ):
+            return False
+        return (
+            subscription.seq_id is None or subscription.seq_id == node_response.seq_id
+        )
+
+    async def _collect_node_response_tasks(
+        self, node_response: PlugwiseResponse
+    ) -> list[Coroutine[Any, Any, bool]]:
+        """Collect callbacks for a node response."""
+        async with self._node_subscription_lock:
+            return [
+                subscription.callback_fn(node_response)
+                for subscription in self._node_response_subscribers.values()
+                if self._node_subscription_matches(subscription, node_response)
+            ]
+
+    def _track_processed_node_response(
+        self, seq_id: bytes, response_key: tuple[bytes, bytes, bytes | None]
+    ) -> None:
+        """Track a handled response and release a pending retry."""
+        if seq_id not in BROADCAST_IDS:
+            self._last_processed_messages.append(response_key)
+        self._last_processed_messages = self._last_processed_messages[-CACHED_REQUESTS:]
+        self._delayed_processing_tasks.pop(seq_id, None)
+
+    async def _execute_node_response_tasks(
+        self,
+        notify_tasks: list[Coroutine[Any, Any, bool]],
+        node_response: PlugwiseResponse,
+        seq_id: bytes,
+        response_key: tuple[bytes, bytes, bytes | None],
+    ) -> None:
+        """Execute callbacks and record the handled response."""
+        _LOGGER.info("Received %s %s", node_response, seq_id)
+        self._track_processed_node_response(seq_id, response_key)
+        _LOGGER.debug(
+            "Notify node response subscribers (%s) about %s",
+            len(notify_tasks),
+            node_response,
+        )
+        task_result = await gather(*notify_tasks)
+        if not all(task_result):
+            _LOGGER.warning(
+                "Executed %s tasks (result=%s) for %s",
+                len(notify_tasks),
+                task_result,
+                node_response,
+            )
+
+    def _schedule_unhandled_node_response(
+        self, node_response: PlugwiseResponse
+    ) -> None:
+        """Schedule a retry for an unhandled node response."""
+        if isinstance(node_response, NodeRejoinResponse):
+            _LOGGER.debug("Ignoring unhandled %s", node_response)
+            return
+        if node_response.retries > 10:
+            _LOGGER.warning(
+                "No subscriber to handle %s after 10 retries",
+                node_response,
+            )
+            return
+        node_response.retries += 1
+        seq_id = node_response.seq_id
+        if seq_id is None:
+            _LOGGER.warning(
+                "Cannot postpone response without sequence ID: %s", node_response
+            )
+            return
+        self._delayed_processing_tasks[seq_id] = self._loop.create_task(
+            self._put_message_in_queue(node_response, 0.1 * node_response.retries),
+            name=f"Postpone subscription task for {seq_id!r} retry {node_response.retries}",
+        )
+
     async def _notify_node_response_subscribers(
         self, node_response: PlugwiseResponse
     ) -> None:
@@ -448,74 +535,13 @@ class StickReceiver(Protocol):
             _LOGGER.debug("Drop previously processed duplicate %s", node_response)
             return
 
-        await self._node_subscription_lock.acquire()
-
-        notify_tasks: list[Coroutine[Any, Any, bool]] = []
-        for node_subscription in self._node_response_subscribers.values():
-            if (
-                node_subscription.mac is not None
-                and node_subscription.mac != node_response._mac
-            ):
-                continue
-            if (
-                node_subscription.response_ids is not None
-                and node_response.identifier not in node_subscription.response_ids
-            ):
-                continue
-            if (
-                node_subscription.seq_id is not None
-                and node_subscription.seq_id != node_response.seq_id
-            ):
-                continue
-            notify_tasks.append(node_subscription.callback_fn(node_response))
-
-        self._node_subscription_lock.release()
-        if len(notify_tasks) > 0:
-            _LOGGER.info("Received %s %s", node_response, seq_id)
-            if seq_id not in BROADCAST_IDS:
-                self._last_processed_messages.append(response_key)
-            # Limit tracking to only the last appended request (FIFO)
-            self._last_processed_messages = self._last_processed_messages[
-                -CACHED_REQUESTS:
-            ]
-
-            # Cleanup pending task
-            if seq_id in self._delayed_processing_tasks:
-                del self._delayed_processing_tasks[seq_id]
-
-            # execute callbacks
-            _LOGGER.debug(
-                "Notify node response subscribers (%s) about %s",
-                len(notify_tasks),
-                node_response,
-            )
-            task_result = await gather(*notify_tasks)
-
-            # Log execution result for special cases
-            if not all(task_result):
-                _LOGGER.warning(
-                    "Executed %s tasks (result=%s) for %s",
-                    len(notify_tasks),
-                    task_result,
-                    node_response,
-                )
-            return
-
-        if isinstance(node_response, NodeRejoinResponse):
-            _LOGGER.debug("Ignoring unhandled %s", node_response)
-            return
-
-        if node_response.retries > 10:
-            _LOGGER.warning(
-                "No subscriber to handle %s after 10 retries",
-                node_response,
+        notify_tasks = await self._collect_node_response_tasks(node_response)
+        if notify_tasks:
+            await self._execute_node_response_tasks(
+                notify_tasks, node_response, seq_id, response_key
             )
             return
-        node_response.retries += 1
-        self._delayed_processing_tasks[node_response.seq_id] = self._loop.create_task(
-            self._put_message_in_queue(node_response, 0.1 * node_response.retries),
-            name=f"Postpone subscription task for {node_response.seq_id!r} retry {node_response.retries}",
-        )
+        self._schedule_unhandled_node_response(node_response)
 
 
 # endregion

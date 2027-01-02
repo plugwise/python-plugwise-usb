@@ -86,8 +86,6 @@ class StickQueue:
             )
 
         while True:
-            if not request.resend:
-                break
             _LOGGER.debug("submit | start (%s) %s", request.retries_left, request)
             if not self._running or self._stick is None:
                 raise StickError(
@@ -114,7 +112,7 @@ class StickQueue:
                     _LOGGER.debug("%s, retrying", exc)
                     continue
                 _LOGGER.debug("%s, cancel request", exc)
-                break
+                return None
             except StickError as exc:
                 _LOGGER.error(exc)
                 raise StickError(
@@ -126,8 +124,6 @@ class StickQueue:
                     f"No response received for {request.__class__.__name__} "
                     f"to {request.mac_decoded}"
                 ) from exc
-
-        return None
 
     async def _add_request_to_queue(self, request: PlugwiseRequest) -> None:
         """Add request to send queue."""

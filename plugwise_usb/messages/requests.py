@@ -324,7 +324,7 @@ class PlugwiseRequest(PlugwiseMessage):
             self.assign_error(NodeError(f"Stick failed request {prev_seq_id!r}"))
 
     async def _send_request(
-        self, suppress_node_errors=False
+        self, suppress_node_errors: bool = False
     ) -> PlugwiseResponse | None:
         """Send request."""
         if self._send_fn is None:

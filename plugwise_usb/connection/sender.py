@@ -17,9 +17,11 @@ process flow
 
 from __future__ import annotations
 
-from asyncio import Future, Lock, Transport, get_running_loop, timeout
+from asyncio import Future, Lock, get_running_loop, timeout
 from collections.abc import Callable
 import logging
+
+from serialx import BaseSerialTransport
 
 from ..constants import STICK_TIME_OUT
 from ..exceptions import StickError
@@ -33,7 +35,9 @@ _LOGGER = logging.getLogger(__name__)
 class StickSender:
     """Send request messages though USB Stick transport connection."""
 
-    def __init__(self, stick_receiver: StickReceiver, transport: Transport) -> None:
+    def __init__(
+        self, stick_receiver: StickReceiver, transport: BaseSerialTransport
+    ) -> None:
         """Initialize the Stick Sender class."""
         self._loop = get_running_loop()
         self._receiver = stick_receiver
@@ -59,7 +63,9 @@ class StickSender:
             )
         )
 
-    async def write_request_to_port(self, request: PlugwiseRequest) -> None:
+    async def write_request_to_port(  # noqa: PLR0912
+        self, request: PlugwiseRequest
+    ) -> None:
         """Send message to serial port of USB stick."""
         if self._transport is None:
             raise StickError("USB-Stick transport missing.")
@@ -116,11 +122,20 @@ class StickSender:
                         )
                     )
                 else:
-                    request.seq_id = response.seq_id
-                    await request.subscribe_to_response(
-                        self._receiver.subscribe_to_stick_responses,
-                        self._receiver.subscribe_to_node_responses,
-                    )
+                    if response.seq_id is None:
+                        request.assign_error(
+                            BaseException(
+                                StickError(
+                                    f"USB-Stick accepted request without a sequence ID: {request}"
+                                )
+                            )
+                        )
+                    else:
+                        request.seq_id = response.seq_id
+                        await request.subscribe_to_response(
+                            self._receiver.subscribe_to_stick_responses,
+                            self._receiver.subscribe_to_node_responses,
+                        )
                     _LOGGER.debug(
                         "write_request_to_port | request has subscribed : %s", request
                     )

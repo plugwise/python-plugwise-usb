@@ -93,10 +93,10 @@ class PlugwiseScan(NodeSED):
 
     # region Load & Initialize
 
-    async def load(self) -> None:
+    async def load(self) -> bool:
         """Load and activate Scan node features."""
         if self._loaded:
-            return
+            return True
 
         _LOGGER.debug("Loading Scan node %s", self._node_info.mac)
         await super().load()
@@ -104,18 +104,19 @@ class PlugwiseScan(NodeSED):
         self._setup_protocol(SCAN_FIRMWARE_SUPPORT, SCAN_FEATURES)
         await self._loaded_callback(NodeEvent.LOADED, self.mac)
         await self.initialize()
+        return True
 
-    async def initialize(self) -> None:
+    async def initialize(self) -> bool:
         """Initialize Scan node."""
         if self._initialized:
-            return
+            return True
 
         self._unsubscribe_switch_group = await self._message_subscribe(
             self._switch_group,
             self._mac_in_bytes,
             (NODE_SWITCH_GROUP_ID,),
         )
-        await super().initialize()
+        return await super().initialize()
 
     async def unload(self) -> None:
         """Unload node."""
@@ -185,10 +186,14 @@ class PlugwiseScan(NodeSED):
                 cached_motion_state == "True"
                 and (motion_timestamp := self._motion_timestamp_from_cache())
                 is not None
-                and int((datetime.now(tz=UTC) - motion_timestamp).total_seconds())
-                < self._reset_timer_from_cache() * 60
             ):
-                return True
+                reset_timer = self._reset_timer_from_cache()
+                if reset_timer is not None:
+                    elapsed_seconds = int(
+                        (datetime.now(tz=UTC) - motion_timestamp).total_seconds()
+                    )
+                    if elapsed_seconds < reset_timer * 60:
+                        return True
             return False
         return DEFAULT_MOTION_STATE
 
@@ -470,7 +475,9 @@ class PlugwiseScan(NodeSED):
         self._set_cache(CACHE_SCAN_CONFIG_RESET_TIMER, self.reset_timer)
         self._set_cache(
             CACHE_SCAN_CONFIG_SENSITIVITY,
-            self._motion_config.sensitivity_level.name,
+            self._motion_config.sensitivity_level.name
+            if self._motion_config.sensitivity_level is not None
+            else "",
         )
         self._set_cache(CACHE_SCAN_CONFIG_DAYLIGHT_MODE, self.daylight_mode)
         self._set_cache(CACHE_SCAN_CONFIG_DIRTY, self.dirty)
@@ -514,6 +521,7 @@ class PlugwiseScan(NodeSED):
             response.node_ack_type,
             self.name,
         )
+        return False
 
     async def get_state(self, features: tuple[NodeFeature]) -> dict[NodeFeature, Any]:
         """Update latest state for given features."""

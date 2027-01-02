@@ -193,6 +193,8 @@ class PlugwiseCirclePlus(PlugwiseCircle):
         request = CirclePlusAllowJoiningRequest(self._send, True)
         if (response := await request.send()) is None:
             return False
+        if response.ack_id is None:
+            return False
 
         # JOIN_ACCEPTED is the ACK for enable=True
         return NodeResponseType(response.ack_id) == NodeResponseType.JOIN_ACCEPTED

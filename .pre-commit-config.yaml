@@ -101,7 +101,7 @@ repos:
         language: script
         types: [python]
         require_serial: true
-        files: ^plugwise_usb/$
+        files: ^(plugwise_usb|tests)/.*\.py$
       - id: pylint
         name: "PyLinting"
         entry: scripts/run-in-env.sh pylint -j 0

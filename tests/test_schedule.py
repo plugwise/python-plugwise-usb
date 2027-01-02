@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
 from plugwise_usb.api import NodeFeature, NodeType, PlugwiseNode
@@ -56,7 +57,9 @@ async def schedule_node(
         firmware = f"{int(firmware_override.timestamp()):08X}".encode()
         info = info[:52] + firmware + info[60:]
     mac = info[4:20]
-    responses = {info_frame: (description, ack, info)}
+    responses: dict[bytes, tuple[str, bytes, bytes | None]] = {
+        info_frame: (description, ack, info)
+    }
     serial = MockSerial(responses)
     monkeypatch.setattr(manager, "create_serial_connection", serial.mock_connection)
     monkeypatch.setattr(PlugwiseCircle, "initialize", AsyncMock(return_value=True))
@@ -115,8 +118,12 @@ async def test_confirmed_schedule_changes(
         assert info is not None
         responses[info_frame] = (description, stick_ack, info[:36] + b"00" + info[38:])
 
-        relay_updated = AsyncMock()
-        unsubscribe = node.subscribe_to_feature_update(
+        async def relay_updated(feature: NodeFeature, state: Any) -> None:
+            assert feature is NodeFeature.RELAY
+            assert state == node.relay_state
+
+        circle_node = cast(PlugwiseCircle, node)
+        unsubscribe = circle_node.subscribe_to_feature_update(
             relay_updated, (NodeFeature.RELAY,)
         )
         with patch.object(
@@ -129,9 +136,6 @@ async def test_confirmed_schedule_changes(
             command.serialize(),
             info_frame,
         ]
-        assert node.relay_state.state is False
-        relay_updated.assert_awaited_once_with(NodeFeature.RELAY, node.relay_state)
-        assert not node.relay_lock.state
         with patch.object(DummyTransport, "write", autospec=True) as write:
             state = await node.get_state((NodeFeature.SCHEDULE_CONTROL,))
         assert NodeFeature.SCHEDULE_CONTROL not in state

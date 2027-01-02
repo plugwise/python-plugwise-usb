@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from typing import cast
 
 from ..api import NodeEvent, NodeType, PlugwiseNode
 from ..connection import StickController
@@ -13,6 +14,16 @@ from .sense import PlugwiseSense
 from .stealth import PlugwiseStealth
 from .switch import PlugwiseSwitch
 
+__all__ = [
+    "PlugwiseCircle",
+    "PlugwiseCirclePlus",
+    "PlugwiseScan",
+    "PlugwiseSense",
+    "PlugwiseStealth",
+    "PlugwiseSwitch",
+    "get_plugwise_node",
+]
+
 
 def get_plugwise_node(  # noqa: PLR0911
     mac: str,
@@ -22,45 +33,63 @@ def get_plugwise_node(  # noqa: PLR0911
 ) -> PlugwiseNode | None:
     """Return an initialized plugwise node class based on given the node type."""
     if node_type == NodeType.CIRCLE_PLUS:
-        return PlugwiseCirclePlus(
-            mac,
-            node_type,
-            controller,
-            loaded_callback,
+        return cast(
+            PlugwiseNode,
+            PlugwiseCirclePlus(
+                mac,
+                node_type,
+                controller,
+                loaded_callback,
+            ),
         )
     if node_type == NodeType.CIRCLE:
-        return PlugwiseCircle(
-            mac,
-            node_type,
-            controller,
-            loaded_callback,
+        return cast(
+            PlugwiseNode,
+            PlugwiseCircle(
+                mac,
+                node_type,
+                controller,
+                loaded_callback,
+            ),
         )
     if node_type == NodeType.SWITCH:
-        return PlugwiseSwitch(
-            mac,
-            node_type,
-            controller,
-            loaded_callback,
+        return cast(
+            PlugwiseNode,
+            PlugwiseSwitch(
+                mac,
+                node_type,
+                controller,
+                loaded_callback,
+            ),
         )
     if node_type == NodeType.SENSE:
-        return PlugwiseSense(
-            mac,
-            node_type,
-            controller,
-            loaded_callback,
+        return cast(
+            PlugwiseNode,
+            PlugwiseSense(
+                mac,
+                node_type,
+                controller,
+                loaded_callback,
+            ),
         )
     if node_type == NodeType.SCAN:
-        return PlugwiseScan(
-            mac,
-            node_type,
-            controller,
-            loaded_callback,
+        return cast(
+            PlugwiseNode,
+            PlugwiseScan(
+                mac,
+                node_type,
+                controller,
+                loaded_callback,
+            ),
         )
     if node_type == NodeType.STEALTH:
-        return PlugwiseStealth(
-            mac,
-            node_type,
-            controller,
-            loaded_callback,
+        return cast(
+            PlugwiseNode,
+            PlugwiseStealth(
+                mac,
+                node_type,
+                controller,
+                loaded_callback,
+            ),
         )
     return None

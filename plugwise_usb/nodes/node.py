@@ -366,6 +366,7 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
         """Sense statistics."""
         if NodeFeature.SENSE not in self._features:
             raise FeatureError(f"Sense statistics is not supported for node {self.mac}")
+        raise NotImplementedError()
 
     # endregion
 
@@ -455,10 +456,10 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
 
         return True
 
-    async def initialize(self) -> None:
+    async def initialize(self) -> bool:
         """Initialize node configuration."""
         if self._initialized:
-            return
+            return True
 
         self._initialization_delay_expired = datetime.now(tz=UTC) + timedelta(
             minutes=SUPPRESS_INITIALIZATION_WARNINGS
@@ -470,6 +471,7 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
             except BaseException:
                 self._initialized = False
                 raise
+        return True
 
     async def _available_update_state(
         self, available: bool, timestamp: datetime | None = None
@@ -502,7 +504,7 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
         )
 
     async def node_info_update(
-        self, node_info: NodeInfoResponse | None = None
+        self, node_info: NodeInfoResponse | NodeInfoMessage | None = None
     ) -> NodeInfo | None:
         """Update Node hardware information."""
         if node_info is None:
@@ -540,6 +542,8 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
         self, node_info: NodeInfoResponse | NodeInfoMessage | None = None
     ) -> bool:
         """Process new node info and return true if all fields are updated."""
+        if node_info is None:
+            return False
         _LOGGER.debug(
             "update_node_details | firmware=%s, hardware=%s, nodetype=%s",
             node_info.firmware,
@@ -589,24 +593,24 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
             if self._node_info.version != hardware:
                 # Generate modelname based on hardware version
                 hardware, model_info = version_to_model(hardware)
-                model_info = model_info.split(" ")
-                self._node_info.model = model_info[0]
+                model_parts = model_info.split(" ")
+                self._node_info.model = model_parts[0]
                 # Correct model when node_type doesn't match
                 # Switch reports hardware version of paired Circle (pw_usb_beta #245)
                 if self._node_info.node_type is not None:
                     allowed_models = TYPE_MODEL.get(self._node_info.node_type.value)
-                    if allowed_models and model_info[0] not in allowed_models:
+                    if allowed_models and model_parts[0] not in allowed_models:
                         # Replace model_info list
-                        model_info = [
+                        model_parts = [
                             allowed_models[0]
                         ]  # Not correct for 1 but should not be a problem
-                        self._node_info.model = model_info[0]
+                        self._node_info.model = model_parts[0]
 
                 # Handle + devices
-                if len(model_info) > 1 and "+" in model_info[1]:
-                    self._node_info.model = model_info[0] + " " + model_info[1]
-                    model_info[0] = self._node_info.model
-                    model_info.pop(1)
+                if len(model_parts) > 1 and "+" in model_parts[1]:
+                    self._node_info.model = model_parts[0] + " " + model_parts[1]
+                    model_parts[0] = self._node_info.model
+                    model_parts.pop(1)
 
                 self._node_info.version = hardware
                 if self._node_info.model == "Unknown":
@@ -617,11 +621,13 @@ class PlugwiseBaseNode(FeaturePublisher, ABC):
                     )
 
                 self._node_info.model_type = None
-                if len(model_info) > 1:
-                    self._node_info.model_type = " ".join(model_info[1:])
+                if len(model_parts) > 1:
+                    self._node_info.model_type = " ".join(model_parts[1:])
 
                 if self._node_info.model is not None:
-                    self._node_info.name = f"{model_info[0]} {self._node_info.mac[-5:]}"
+                    self._node_info.name = (
+                        f"{model_parts[0]} {self._node_info.mac[-5:]}"
+                    )
 
             self._set_cache(CACHE_HARDWARE, hardware)
         return True

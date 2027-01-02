@@ -125,17 +125,17 @@ class NodeSED(PlugwiseBaseNode):
             await gather(self._delayed_task, return_exceptions=True)
         await super().unload()
 
-    async def initialize(self) -> None:
+    async def initialize(self) -> bool:
         """Initialize SED node."""
         if self._initialized:
-            return
+            return True
 
         self._awake_subscription = await self._message_subscribe(
             self._awake_response,
             self._mac_in_bytes,
             (NODE_AWAKE_RESPONSE_ID,),
         )
-        await super().initialize()
+        return await super().initialize()
 
     async def _load_defaults(self) -> None:
         """Load default configuration settings."""
@@ -577,6 +577,14 @@ class NodeSED(PlugwiseBaseNode):
 
     async def sed_configure(self) -> bool:
         """Reconfigure the sleep/awake settings for a SED send at next awake of SED."""
+        if (
+            self._battery_config.awake_duration is None
+            or self._battery_config.maintenance_interval is None
+            or self._battery_config.sleep_duration is None
+            or self._battery_config.clock_sync is None
+            or self._battery_config.clock_interval is None
+        ):
+            raise NodeError("SED node sleep configuration is incomplete")
         request = NodeSleepConfigRequest(
             self._send,
             self._mac_in_bytes,

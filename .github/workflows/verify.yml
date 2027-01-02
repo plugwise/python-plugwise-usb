@@ -163,7 +163,6 @@ jobs:
           include-hidden-files: true
 
   mypy:
-    if: false  # disables the job --> "Code is not up to par for mypy, skipping - see #171"
     runs-on: ubuntu-latest
     name: Run mypy
     needs:
@@ -187,7 +186,7 @@ jobs:
         run: |
           . venv-${{ needs.cache.outputs.python-version }}/bin/activate
           uv pip list | grep -i mypy
-          mypy plugwise_usb/
+          mypy plugwise_usb/ tests/
 
   # Check shellscripts
   shellcheck:

@@ -45,10 +45,10 @@ class PlugwiseSwitch(NodeSED):
         self._switch_subscription: Callable[[], None] | None = None
         self._switch = SwitchGroup()
 
-    async def load(self) -> None:
+    async def load(self) -> bool:
         """Load and activate Switch node features."""
         if self._loaded:
-            return
+            return True
 
         _LOGGER.debug("Loading Switch node %s", self._node_info.mac)
         await super().load()
@@ -56,19 +56,20 @@ class PlugwiseSwitch(NodeSED):
         self._setup_protocol(SWITCH_FIRMWARE_SUPPORT, SWITCH_FEATURES)
         await self.initialize()
         await self._loaded_callback(NodeEvent.LOADED, self.mac)
+        return True
 
     @raise_not_loaded
-    async def initialize(self) -> None:
+    async def initialize(self) -> bool:
         """Initialize Switch node."""
         if self._initialized:
-            return
+            return True
 
         self._switch_subscription = await self._message_subscribe(
             self._switch_response,
             self._mac_in_bytes,
             (NODE_SWITCH_GROUP_ID,),
         )
-        await super().initialize()
+        return await super().initialize()
 
     async def unload(self) -> None:
         """Unload node."""

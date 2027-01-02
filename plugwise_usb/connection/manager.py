@@ -5,9 +5,9 @@ from __future__ import annotations
 from asyncio import Future, gather, get_event_loop, wait_for
 from collections.abc import Awaitable, Callable, Coroutine
 import logging
-from typing import Any
+from typing import Any, cast
 
-from serialx import SerialTransport, create_serial_connection
+from serialx import BaseSerialTransport, create_serial_connection
 
 from ..api import StickEvent
 from ..exceptions import StickError
@@ -26,7 +26,7 @@ class StickConnectionManager:
         """Initialize Stick controller."""
         self._sender: StickSender | None = None
         self._receiver: StickReceiver | None = None
-        self._serial_transport: SerialTransport | None = None
+        self._serial_transport: BaseSerialTransport | None = None
         self._port = "<not defined>"
         self._connected: bool = False
         self._stick_event_subscribers: dict[
@@ -118,22 +118,22 @@ class StickConnectionManager:
             raise StickError("Cannot setup connection, already connected")
         loop = get_event_loop()
         connected_future: Future[bool] = Future()
-        self._receiver = StickReceiver(connected_future)
+        receiver = StickReceiver(connected_future)
+        self._receiver = receiver
         self._port = serial_path
 
         try:
-            (
-                self._serial_transport,
-                self._receiver,
-            ) = await wait_for(
+            serial_transport, protocol = await wait_for(
                 create_serial_connection(
                     loop,
-                    lambda: self._receiver,
+                    lambda: receiver,
                     url=serial_path,
                     baudrate=115200,
                 ),
                 timeout=5,
             )
+            self._serial_transport = serial_transport
+            self._receiver = cast(StickReceiver, protocol)
         except (OSError, TypeError, ValueError) as err:
             raise StickError(
                 f"Failed to open serial connection to {serial_path}"

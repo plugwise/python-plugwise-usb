@@ -99,7 +99,7 @@ HW_MODELS: Final[dict[str, str]] = {
     "080029": "Switch",
 }
 
-TYPE_MODEL: Final[dict[int, tuple[str]]] = {
+TYPE_MODEL: Final[dict[int, tuple[str, ...]]] = {
     0: ("Stick",),
     1: ("Circle", "Stealth"),
     3: ("Switch",),
@@ -115,4 +115,4 @@ DEFAULT_CONS_INTERVAL: Final[int] = 60
 NO_PRODUCTION_INTERVAL: Final[int] = 0
 
 # Energy Node types
-ENERGY_NODE_TYPES: tuple[int] = (1, 2, 9)
+ENERGY_NODE_TYPES: tuple[int, ...] = (1, 2, 9)
