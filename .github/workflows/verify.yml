@@ -186,7 +186,7 @@ jobs:
         run: |
           . venv-${{ needs.cache.outputs.python-version }}/bin/activate
           uv pip list | grep -i mypy
-          mypy plugwise_usb/
+          mypy plugwise_usb/ tests/
 
   # Check shellscripts
   shellcheck:

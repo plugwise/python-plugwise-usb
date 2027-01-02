@@ -2,9 +2,10 @@
 
 from collections.abc import Callable
 from math import inf, nan
-from typing import Any
+from typing import Any, cast
 
 from plugwise_usb.api import NodeEvent, NodeType
+from plugwise_usb.connection import StickController
 from plugwise_usb.messages.requests import PlugwiseRequest
 from plugwise_usb.messages.responses import EnergyCalibrationResponse, PlugwiseResponse
 from plugwise_usb.nodes import circle
@@ -34,7 +35,12 @@ def _make_node() -> PlugwiseCircle:
     async def loaded_callback(event: NodeEvent, mac: str) -> None:
         return None
 
-    node = PlugwiseCircle(MAC, NodeType.CIRCLE, ResponseController(), loaded_callback)
+    node = PlugwiseCircle(
+        MAC,
+        NodeType.CIRCLE,
+        cast(StickController, ResponseController()),
+        loaded_callback,
+    )
     node._features = CIRCLE_FEATURES
     node._loaded = True
     return node
@@ -51,7 +57,8 @@ async def test_calibration_update_state_rejects_non_finite_values(
     values[invalid_field] = invalid_value
     node = _make_node()
 
-    assert not await node._calibration_update_state(*values)
+    gain_a, gain_b, off_noise, off_tot = values
+    assert not await node._calibration_update_state(gain_a, gain_b, off_noise, off_tot)
     assert node._calibration is None
     assert node._energy_counters.calibration is None
 
@@ -63,6 +70,7 @@ async def test_calibration_update_state_accepts_finite_values() -> None:
 
     assert await node._calibration_update_state(1.0, 2.0, 3.0, 4.0)
     assert node._calibration is node._energy_counters.calibration
+    assert node._calibration is not None
     assert node._calibration.gain_a == 1.0
 
 

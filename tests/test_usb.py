@@ -1,18 +1,24 @@
 """Test plugwise USB Stick."""
 
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from datetime import UTC, datetime as dt, timedelta as td
 import importlib
 import logging
 from pathlib import Path
 import random
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+from plugwise_usb import Stick
+import plugwise_usb.connection.receiver as pw_receiver
+import plugwise_usb.connection.sender as pw_sender
+from plugwise_usb.messages import Priority
+import plugwise_usb.messages.requests as pw_requests
+import plugwise_usb.messages.responses as pw_responses
 import pytest
 
-import aiofiles  # type: ignore[import-untyped]
+import aiofiles
 import crcmod
 from freezegun import freeze_time
 
@@ -27,10 +33,6 @@ pw_constants = importlib.import_module("plugwise_usb.constants")
 pw_helpers_cache = importlib.import_module("plugwise_usb.helpers.cache")
 pw_network_cache = importlib.import_module("plugwise_usb.network.cache")
 pw_node_cache = importlib.import_module("plugwise_usb.nodes.helpers.cache")
-pw_receiver = importlib.import_module("plugwise_usb.connection.receiver")
-pw_sender = importlib.import_module("plugwise_usb.connection.sender")
-pw_requests = importlib.import_module("plugwise_usb.messages.requests")
-pw_responses = importlib.import_module("plugwise_usb.messages.responses")
 pw_msg_properties = importlib.import_module("plugwise_usb.messages.properties")
 pw_userdata = importlib.import_module("stick_test_data")
 pw_node = importlib.import_module("plugwise_usb.nodes.node")
@@ -45,6 +47,17 @@ pw_energy_pulses = importlib.import_module("plugwise_usb.nodes.helpers.pulses")
 
 _LOGGER = logging.getLogger(__name__)
 _LOGGER.setLevel(logging.DEBUG)
+
+
+def add_pulse_log(
+    collection: Any,
+    address: int,
+    slot: int,
+    timestamp: dt,
+    pulses: int,
+) -> None:
+    """Add a pulse log through a dynamic test helper."""
+    collection.add_log(address, slot, timestamp, pulses)
 
 
 def inc_seq_id(seq_id: bytes | None) -> bytes:
@@ -79,7 +92,7 @@ class DummyTransport:
     def __init__(
         self,
         loop: asyncio.AbstractEventLoop,
-        test_data: dict[bytes, tuple[str, bytes, bytes | None]] | None = None,
+        test_data: Mapping[bytes, tuple[str, bytes, bytes | None]] | None = None,
     ) -> None:
         """Initialize dummy transport class."""
         self._loop = loop
@@ -108,9 +121,7 @@ class DummyTransport:
         if log is None and self._first_response is not None:
             log, ack, response = self._first_response.get(data, (None, None, None))
         if log is None:
-            resp = pw_userdata.PARTLY_RESPONSE_MESSAGES.get(
-                data[:24], (None, None, None)
-            )
+            resp = pw_userdata.PARTLY_RESPONSE_MESSAGES.get(data[:24])
             if resp is None:
                 _LOGGER.debug("No msg response for %s", str(data))
                 return
@@ -171,11 +182,11 @@ class MockSerial:
     """Mock serial connection."""
 
     def __init__(
-        self, custom_response: dict[bytes, tuple[str, bytes, bytes | None]] | None
+        self, custom_response: Mapping[bytes, tuple[str, bytes, bytes | None]] | None
     ) -> None:
         """Init mocked serial connection."""
         self.custom_response = custom_response
-        self._protocol: pw_receiver.StickReceiver | None = None  # type: ignore[name-defined]
+        self._protocol: pw_receiver.StickReceiver | None = None
         self._transport: DummyTransport | None = None
 
     def inject_message(self, data: bytes, seq_id: bytes) -> None:
@@ -193,18 +204,21 @@ class MockSerial:
     async def mock_connection(
         self,
         loop: asyncio.AbstractEventLoop,
-        protocol_factory: Callable[[], pw_receiver.StickReceiver],  # type: ignore[name-defined]
+        protocol_factory: Callable[[], pw_receiver.StickReceiver],
         **kwargs: dict[str, Any],
-    ) -> tuple[DummyTransport, pw_receiver.StickReceiver] | None:  # type: ignore[name-defined]
+    ) -> tuple[DummyTransport, pw_receiver.StickReceiver] | None:
         """Mock connection with dummy connection."""
         self._protocol = protocol_factory()
-        if self._protocol is None:
-            return None
-
+        protocol = self._protocol
+        assert protocol is not None
         self._transport = DummyTransport(loop, self.custom_response)
-        self._transport.protocol_data_received = self._protocol.data_received
-        loop.call_soon_threadsafe(self._protocol.connection_made, self._transport)
-        return self._transport, self._protocol
+        self._transport.protocol_data_received = protocol.data_received
+        transport = self._transport
+        assert transport is not None
+        loop.call_soon_threadsafe(
+            lambda: protocol.connection_made(cast(asyncio.BaseTransport, transport))
+        )
+        return transport, protocol
 
 
 class MockOsPath:
@@ -238,7 +252,7 @@ class MockStickController:
 
     async def subscribe_to_messages(
         self,
-        node_response_callback: Callable[  # type: ignore[name-defined]
+        node_response_callback: Callable[
             [pw_responses.PlugwiseResponse], Coroutine[Any, Any, bool]
         ],
         mac: bytes | None = None,
@@ -254,7 +268,7 @@ class MockStickController:
 
         return dummy_method
 
-    def append_response(self, response) -> None:
+    def append_response(self, response: pw_responses.PlugwiseResponse) -> None:
         """Add response to queue."""
         self.send_response.append(response)
 
@@ -264,9 +278,9 @@ class MockStickController:
 
     async def send(
         self,
-        request: pw_requests.PlugwiseRequest,  # type: ignore[name-defined]
-        suppress_node_errors=True,
-    ) -> pw_responses.PlugwiseResponse | None:  # type: ignore[name-defined]
+        request: pw_requests.PlugwiseRequest,
+        suppress_node_errors: bool = True,
+    ) -> pw_responses.PlugwiseResponse | None:
         """Submit request to queue and return response."""
         if self.send_response:
             return self.send_response.pop(0)
@@ -293,7 +307,7 @@ class TestStick:
     test_init_relay_state_off: asyncio.Future[bool]
     test_init_relay_state_on: asyncio.Future[bool]
 
-    async def dummy_fn(self, request: pw_requests.PlugwiseRequest, test: bool) -> None:  # type: ignore[name-defined]
+    async def dummy_fn(self, request: pw_requests.PlugwiseRequest, test: bool) -> None:
         """Callable dummy routine."""
         return
 
@@ -329,7 +343,7 @@ class TestStick:
         assert circle_plus_allow_joining_request <= relay_switch_request
 
         # Change priority
-        node_add_request.priority = pw_requests.Priority.LOW
+        node_add_request.priority = Priority.LOW
         # Validate node_add_request is less than other requests
         assert node_add_request < relay_switch_request
         assert node_add_request <= relay_switch_request
@@ -559,10 +573,11 @@ class TestStick:
                 )
             )
 
-    async def _wait_for_scan(self, stick) -> None:
+    async def _wait_for_scan(self, stick: Stick) -> None:
         """Wait for scan completion with timeout."""
 
-        async def wait_scan_completed():
+        async def wait_scan_completed() -> None:
+            assert stick._network is not None
             while not stick._network._register.scan_completed:
                 await asyncio.sleep(0.1)
 
@@ -936,6 +951,7 @@ class TestStick:
         """Testing pulse collection class."""
         monkeypatch.setattr(pw_energy_pulses, "MAX_LOG_HOURS", 24)
         fixed_this_hour = dt.now(UTC)
+        third_log_timestamp = fixed_this_hour - td(hours=18)
 
         # Test consumption logs
         tst_consumption = pw_energy_pulses.PulseCollection(mac="0098765432101234")
@@ -970,13 +986,12 @@ class TestStick:
         # Test consumption - Log import #3
         # log next to existing with different timestamp
         # so 'production logging' should be marked as False now
-        test_timestamp = fixed_this_hour - td(hours=18)
-        tst_consumption.add_log(95, 3, test_timestamp, 1000)
+        add_pulse_log(tst_consumption, 95, 3, third_log_timestamp, 1000)  # type: ignore[unreachable]
         assert tst_consumption.log_interval_consumption is None
         assert tst_consumption.log_interval_production is None
         assert not tst_consumption.production_logging
         assert tst_consumption.collected_pulses(
-            test_timestamp, is_consumption=True
+            third_log_timestamp, is_consumption=True
         ) == (None, None)
         assert tst_consumption.log_addresses_missing == [99, 98, 97, 96]
 
@@ -1165,7 +1180,7 @@ class TestStick:
         assert tst_pc.log_addresses_missing is None
         tst_pc.add_log(99, 4, fixed_this_hour - td(hours=6), 750)
         assert tst_pc.log_addresses_missing == [99, 98, 97, 96, 95]
-        tst_pc.add_log(99, 3, fixed_this_hour - td(hours=7), 3750)
+        add_pulse_log(tst_pc, 99, 3, fixed_this_hour - td(hours=7), 3750)  # type: ignore[unreachable]
         tst_pc.add_log(99, 2, fixed_this_hour - td(hours=8), 750)
         tst_pc.add_log(99, 1, fixed_this_hour - td(hours=9), 2750)
         assert tst_pc.log_addresses_missing == [98, 97, 96, 95]
@@ -1197,6 +1212,7 @@ class TestStick:
 
         fixed_timestamp_utc = dt.now(UTC)
         fixed_this_hour = fixed_timestamp_utc.replace(minute=0, second=0, microsecond=0)
+        third_log_timestamp = fixed_this_hour - td(hours=2)
 
         # Test consumption and production logs
         tst_production = pw_energy_pulses.PulseCollection(mac="0098765432101234")
@@ -1222,8 +1238,7 @@ class TestStick:
 
         # Test consumption & production - Log import #3 - production
         # Interval of consumption is not yet available
-        test_timestamp = fixed_this_hour - td(hours=2)  # type: ignore[unreachable]
-        tst_production.add_log(199, 4, test_timestamp, -2200)
+        add_pulse_log(tst_production, 199, 4, third_log_timestamp, -2200)  # type: ignore[unreachable]
         missing_check = list(range(199, 157, -1))
         assert tst_production.log_addresses_missing == missing_check
         assert tst_production.log_interval_consumption is None
@@ -1232,8 +1247,7 @@ class TestStick:
 
         # Test consumption & production - Log import #4
         # Interval of consumption is available
-        test_timestamp = fixed_this_hour - td(hours=2)
-        tst_production.add_log(199, 3, test_timestamp, 0)
+        tst_production.add_log(199, 3, third_log_timestamp, 0)
         assert tst_production.log_addresses_missing == missing_check
         assert tst_production.log_interval_consumption == 60
         assert tst_production.log_interval_production == 60
@@ -2645,8 +2659,8 @@ class TestStick:
         )
 
         async def run_awake_with_response(
-            responses: list[pw_responses.PlugwiseResponse],
-        ):
+            responses: Sequence[pw_responses.PlugwiseResponse],
+        ) -> None:
             """Wake node up and run tasks."""
             mock_stick_controller.clear_responses()
             for r in responses:

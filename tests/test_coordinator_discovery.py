@@ -4,14 +4,15 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from math import nan
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
+from types import SimpleNamespace as _SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 from plugwise_usb import Stick
-from plugwise_usb.api import NodeEvent, NodeFeature, NodeType
+from plugwise_usb.api import NodeEvent, NodeFeature, NodeType, PlugwiseNode
 from plugwise_usb.exceptions import CacheError, StickError
 import plugwise_usb.helpers.cache as cache_module
+from plugwise_usb.messages.requests import CirclePlusScanRequest, NodePingRequest
 from plugwise_usb.messages.responses import NodeResponse
 import plugwise_usb.network as network_module
 from plugwise_usb.network import StickNetwork
@@ -20,8 +21,25 @@ from plugwise_usb.nodes import circle, circle_plus
 from plugwise_usb.nodes.circle_plus import PlugwiseCirclePlus
 import pytest
 
+
+def SimpleNamespace(*args: Any, **kwargs: Any) -> Any:
+    """Create a deliberately duck-typed test double."""
+    return _SimpleNamespace(*args, **kwargs)
+
+
+def network_for(stick: Stick) -> StickNetwork:
+    """Return the initialized network or fail clearly in a test."""
+    assert stick._network is not None
+    return stick._network
+
+
 MAC = "0123456789ABCDEF"
 LINKED_MAC = "FEDCBA9876543210"
+
+
+def assert_state(expected: object, actual: object) -> None:
+    """Assert state changed by an async test operation."""
+    assert actual is expected
 
 
 async def make_cached_stick(folder: Path) -> tuple[Stick, PlugwiseCirclePlus]:
@@ -40,7 +58,7 @@ async def make_cached_stick(folder: Path) -> tuple[Stick, PlugwiseCirclePlus]:
     node._loaded = True
     node._initialized = True
     node._set_cache_lock(network._cache_lock)
-    network._nodes[MAC] = node
+    network._nodes[MAC] = cast(PlugwiseNode, node)
     stick = Stick(cache_enabled=True)
     stick.cache_folder = str(folder)
     stick._network = network
@@ -131,7 +149,7 @@ async def test_node_cache_initialization_failure_is_atomic(
 
     assert stick.cache_folder == str(tmp_path)
     assert node.cache_folder == str(tmp_path)
-    assert stick._network._register.cache_folder == str(tmp_path)
+    assert network_for(stick)._register.cache_folder == str(tmp_path)
     node._set_cache("key", "value")
     await node.save_cache(trigger_only=False)
     assert "key;value" in (tmp_path / f"{MAC}.cache").read_text()
@@ -155,7 +173,7 @@ async def test_cache_reconfiguration_propagates_pending_save_error(
     assert node.cache_enabled
     await stick.reconfigure_cache(enabled=False)
     assert not stick.cache_enabled
-    assert not node.cache_enabled
+    assert_state(False, getattr(node, "cache_enabled"))  # type: ignore[unreachable]
 
 
 @pytest.mark.asyncio
@@ -164,9 +182,7 @@ async def test_cache_reconfiguration_propagates_write_error(
 ) -> None:
     """A filesystem write failure is reported rather than silently discarded."""
     stick, node = await make_cached_stick(tmp_path)
-    monkeypatch.setattr(
-        cache_module.Path, "replace", Mock(side_effect=OSError("disk error"))
-    )
+    monkeypatch.setattr(Path, "replace", Mock(side_effect=OSError("disk error")))
     node._set_cache("key", "value")
     await node.save_cache()
 
@@ -203,7 +219,7 @@ async def test_cache_reconfiguration_waits_for_registry_save(
     destination = tmp_path / "new"
     destination.mkdir()
     stick, _ = await make_cached_stick(tmp_path)
-    register = stick._network._register
+    register = network_for(stick)._register
     cache = register._network_cache
     assert cache is not None
     started = asyncio.Event()
@@ -228,6 +244,7 @@ async def test_cache_reconfiguration_waits_for_registry_save(
     await asyncio.wait_for(change, 2)
 
     assert f"{LINKED_MAC};CIRCLE" in (tmp_path / "nodetype.cache").read_text()
+    assert register._network_cache is not None
     assert register._network_cache.nodetypes[LINKED_MAC] == NodeType.CIRCLE
 
 
@@ -239,8 +256,8 @@ async def test_failed_registry_save_can_be_retried_after_reconfiguration(
     destination = tmp_path / "new"
     destination.mkdir()
     stick, _ = await make_cached_stick(tmp_path)
-    register = stick._network._register
-    replace = cache_module.Path.replace
+    register = network_for(stick)._register
+    replace = Path.replace
     calls = 0
 
     def fail_once(path: Path, target: Path) -> Path:
@@ -250,7 +267,7 @@ async def test_failed_registry_save_can_be_retried_after_reconfiguration(
             raise OSError("disk error")
         return replace(path, target)
 
-    monkeypatch.setattr(cache_module.Path, "replace", fail_once)
+    monkeypatch.setattr(Path, "replace", fail_once)
     with pytest.raises(CacheError, match="disk error"):
         await register.update_network_nodetype(LINKED_MAC, NodeType.CIRCLE)
     await stick.reconfigure_cache(folder=str(destination))
@@ -326,7 +343,9 @@ async def test_cache_reconfiguration_reenables_loaded_nodes(tmp_path: Path) -> N
     )
     node._set_cache("key", "value")
     await node.save_cache(trigger_only=False)
-    await stick._network._register.update_network_nodetype(LINKED_MAC, NodeType.CIRCLE)
+    await network_for(stick)._register.update_network_nodetype(
+        LINKED_MAC, NodeType.CIRCLE
+    )
     assert "key;value" in (destination / f"{MAC}.cache").read_text()
     assert f"{LINKED_MAC};CIRCLE" in (destination / "nodetype.cache").read_text()
 
@@ -337,7 +356,7 @@ async def test_existing_registry_entry_is_saved_after_folder_change(
 ) -> None:
     """Unchanged registry entries still need saving in the new folder."""
     stick, _ = await make_cached_stick(tmp_path)
-    register = stick._network._register
+    register = network_for(stick)._register
     await register.update_network_nodetype(LINKED_MAC, NodeType.CIRCLE)
     destination = tmp_path / "new"
     destination.mkdir()
@@ -361,7 +380,7 @@ async def test_cache_setters_reject_changes_after_initialization(
 
 
 @pytest.mark.asyncio
-async def test_pair_starts_discovery_after_initially_offline_stick(
+async def test_pair_starts_discovery_after_initially_offline_stick(  # noqa: PLR0915
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Refresh the coordinator, initialize its cache, and start discovery."""
@@ -412,7 +431,7 @@ async def test_pair_starts_discovery_after_initially_offline_stick(
 
     controller.get_node_details.side_effect = get_node_details
     ping = AsyncMock(return_value=SimpleNamespace())
-    monkeypatch.setattr(network_module.NodePingRequest, "send", ping)
+    monkeypatch.setattr(NodePingRequest, "send", ping)
     monkeypatch.setattr(
         network_module, "get_plugwise_node", lambda mac, *_args: nodes[mac]
     )
@@ -428,7 +447,7 @@ async def test_pair_starts_discovery_after_initially_offline_stick(
             else "FFFFFFFFFFFFFFFF",
         )
 
-    monkeypatch.setattr(registry_module.CirclePlusScanRequest, "send", scan)
+    monkeypatch.setattr(CirclePlusScanRequest, "send", scan)
     monkeypatch.setattr(registry_module, "CIRCLEPLUS_SCANREQUEST_QUICK", 0)
     monkeypatch.setattr(StickNetwork, "_subscribe_to_protocol_events", Mock())
     monkeypatch.setattr(StickNetwork, "_subscribe_to_node_events", AsyncMock())
@@ -440,8 +459,11 @@ async def test_pair_starts_discovery_after_initially_offline_stick(
     assert stick.network_discovered
     assert stick.nodes[MAC] is nodes[MAC]
     assert (tmp_path / "cache").is_dir()
-    assert stick._network._register._mac_nc == MAC.encode()
-    await asyncio.wait_for(stick._network._register._registration_task, timeout=2)
+    register = network_for(stick)._register
+    assert register._mac_nc == MAC.encode()
+    registration_task = register._registration_task
+    assert registration_task is not None
+    await asyncio.wait_for(registration_task, timeout=2)
     assert addresses == list(range(64))
     assert stick.nodes[LINKED_MAC] is nodes[LINKED_MAC]
     ping.assert_awaited_once()
@@ -647,7 +669,7 @@ async def test_failed_calibration_is_retried_until_circle_plus_loads(
     node = PlugwiseCirclePlus(
         MAC, NodeType.CIRCLE_PLUS, controller, network._notify_node_event_subscribers
     )
-    network._nodes[MAC] = node
+    network._nodes[MAC] = cast(PlugwiseNode, node)
     network._is_running = already_running
     node._available = True
 
@@ -667,7 +689,7 @@ async def test_failed_calibration_is_retried_until_circle_plus_loads(
     monkeypatch.setattr(node, "_clock_synchronize_scheduler", AsyncMock())
     monkeypatch.setattr(node, "_set_time_broadcast_interval", AsyncMock())
 
-    def response(gain_a: float) -> SimpleNamespace:
+    def response(gain_a: float) -> Any:
         return SimpleNamespace(
             gain_a=gain_a,
             gain_b=1.0,
@@ -700,7 +722,7 @@ async def test_failed_calibration_is_retried_until_circle_plus_loads(
             retry_task.cancel()
 
     assert node.is_loaded
-    assert node.initialized
+    assert_state(True, getattr(node, "initialized"))  # type: ignore[unreachable]
     assert node.calibrated
     assert send_calibration.await_count == 2
     loaded_callback.assert_awaited_once_with(NodeEvent.LOADED, MAC)

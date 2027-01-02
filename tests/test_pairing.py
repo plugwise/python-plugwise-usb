@@ -1,17 +1,21 @@
 """Test pairing plus-device to plugwise USB Stick."""
 
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 import datetime as dt
 import importlib
 import logging
 import random
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
+import plugwise_usb.connection.receiver as pw_receiver
+import plugwise_usb.connection.sender as pw_sender
+import plugwise_usb.messages.requests as pw_requests
+import plugwise_usb.messages.responses as pw_responses
 import pytest
 
-import aiofiles  # type: ignore[import-untyped]
+import aiofiles
 import crcmod
 
 crc_fun = crcmod.mkCrcFun(0x11021, rev=False, initCrc=0x0000, xorOut=0x0000)
@@ -25,11 +29,7 @@ pw_constants = importlib.import_module("plugwise_usb.constants")
 pw_helpers_cache = importlib.import_module("plugwise_usb.helpers.cache")
 pw_network_cache = importlib.import_module("plugwise_usb.network.cache")
 pw_node_cache = importlib.import_module("plugwise_usb.nodes.helpers.cache")
-pw_receiver = importlib.import_module("plugwise_usb.connection.receiver")
-pw_sender = importlib.import_module("plugwise_usb.connection.sender")
 pw_util = importlib.import_module("plugwise_usb.helpers.util")
-pw_requests = importlib.import_module("plugwise_usb.messages.requests")
-pw_responses = importlib.import_module("plugwise_usb.messages.responses")
 pw_msg_properties = importlib.import_module("plugwise_usb.messages.properties")
 pw_node = importlib.import_module("plugwise_usb.nodes.node")
 pw_circle = importlib.import_module("plugwise_usb.nodes.circle")
@@ -167,7 +167,7 @@ class DummyTransport:
     def __init__(
         self,
         loop: asyncio.AbstractEventLoop,
-        test_data: dict[bytes, tuple[str, bytes, bytes | None]] | None = None,
+        test_data: Mapping[bytes, tuple[str, bytes, bytes | None]] | None = None,
     ) -> None:
         """Initialize dummy transport class."""
         self._loop = loop
@@ -196,7 +196,7 @@ class DummyTransport:
         if log is None and self._first_response is not None:
             log, ack, response = self._first_response.get(data, (None, None, None))
         if log is None:
-            resp = PARTLY_RESPONSE_MESSAGES.get(data[:24], (None, None, None))
+            resp = PARTLY_RESPONSE_MESSAGES.get(data[:24])
             if resp is None:
                 _LOGGER.debug("No msg response for %s", str(data))
                 return
@@ -257,11 +257,11 @@ class MockSerial:
     """Mock serial connection."""
 
     def __init__(
-        self, custom_response: dict[bytes, tuple[str, bytes, bytes | None]] | None
+        self, custom_response: Mapping[bytes, tuple[str, bytes, bytes | None]] | None
     ) -> None:
         """Init mocked serial connection."""
         self.custom_response = custom_response
-        self._protocol: pw_receiver.StickReceiver | None = None  # type: ignore[name-defined]
+        self._protocol: pw_receiver.StickReceiver | None = None
         self._transport: DummyTransport | None = None
 
     def inject_message(self, data: bytes, seq_id: bytes) -> None:
@@ -279,15 +279,21 @@ class MockSerial:
     async def mock_connection(
         self,
         loop: asyncio.AbstractEventLoop,
-        protocol_factory: Callable[[], pw_receiver.StickReceiver],  # type: ignore[name-defined]
+        protocol_factory: Callable[[], pw_receiver.StickReceiver],
         **kwargs: dict[str, Any],
-    ) -> tuple[DummyTransport, pw_receiver.StickReceiver]:  # type: ignore[name-defined]
+    ) -> tuple[DummyTransport, pw_receiver.StickReceiver]:
         """Mock connection with dummy connection."""
         self._protocol = protocol_factory()
+        protocol = self._protocol
+        assert protocol is not None
         self._transport = DummyTransport(loop, self.custom_response)
-        self._transport.protocol_data_received = self._protocol.data_received
-        loop.call_soon_threadsafe(self._protocol.connection_made, self._transport)
-        return self._transport, self._protocol
+        self._transport.protocol_data_received = protocol.data_received
+        transport = self._transport
+        assert transport is not None
+        loop.call_soon_threadsafe(
+            lambda: protocol.connection_made(cast(asyncio.BaseTransport, transport))
+        )
+        return transport, protocol
 
 
 class MockOsPath:
@@ -321,7 +327,7 @@ class MockStickController:
 
     async def subscribe_to_messages(
         self,
-        node_response_callback: Callable[  # type: ignore[name-defined]
+        node_response_callback: Callable[
             [pw_responses.PlugwiseResponse], Coroutine[Any, Any, bool]
         ],
         mac: bytes | None = None,
@@ -337,7 +343,7 @@ class MockStickController:
 
         return dummy_method
 
-    def append_response(self, response) -> None:
+    def append_response(self, response: pw_responses.PlugwiseResponse) -> None:
         """Add response to queue."""
         self.send_response.append(response)
 
@@ -347,9 +353,9 @@ class MockStickController:
 
     async def send(
         self,
-        request: pw_requests.PlugwiseRequest,  # type: ignore[name-defined]
-        suppress_node_errors=True,
-    ) -> pw_responses.PlugwiseResponse | None:  # type: ignore[name-defined]
+        request: pw_requests.PlugwiseRequest,
+        suppress_node_errors: bool = True,
+    ) -> pw_responses.PlugwiseResponse | None:
         """Submit request to queue and return response."""
         if self.send_response:
             return self.send_response.pop(0)
@@ -383,7 +389,7 @@ class TestStick:
         else:
             self.test_connected.set_exception(BaseException("Incorrect event"))
 
-    async def dummy_fn(self, request: pw_requests.PlugwiseRequest, test: bool) -> None:  # type: ignore[name-defined]
+    async def dummy_fn(self, request: pw_requests.PlugwiseRequest, test: bool) -> None:
         """Callable dummy routine."""
         return
 
@@ -402,11 +408,17 @@ class TestStick:
     @pytest.mark.asyncio
     async def test_pair_plus_request_special_ids(self) -> None:
         """Test both pairing request special identifiers."""
+
+        async def send(
+            request: pw_requests.PlugwiseRequest, suppress_node_errors: bool = True
+        ) -> pw_responses.PlugwiseResponse | None:
+            return None
+
         first_request = pw_requests.CirclePlusConnectRequest(
-            None, b"0098765432101234", b"0001"
+            send, b"0098765432101234", b"0001"
         )
         second_request = pw_requests.CirclePlusConnectRequest(
-            None, b"0098765432101234", b"0101"
+            send, b"0098765432101234", b"0101"
         )
 
         assert b"00040001" in first_request.serialize()
@@ -718,8 +730,8 @@ class TestStick:
 
         class FixedDatetime(dt.datetime):
             @classmethod
-            def now(cls, tz: Any = None) -> dt.datetime:
-                return dt.datetime(2026, 12, 30, 9, 9, 21, tzinfo=tz)
+            def now(cls, tz: dt.tzinfo | None = None) -> FixedDatetime:
+                return cls(2026, 12, 30, 9, 9, 21, tzinfo=tz)
 
         monkeypatch.setattr(pw_connection, "datetime", FixedDatetime)
         monkeypatch.setattr(controller, "send", send)
