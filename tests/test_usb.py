@@ -19,6 +19,7 @@ import plugwise_usb.messages.responses as pw_responses
 import pytest
 
 import aiofiles
+from aiofiles.threadpool.binary import AsyncBufferedIOBase
 import crcmod
 from freezegun import freeze_time
 
@@ -288,7 +289,7 @@ class MockStickController:
 
 
 aiofiles.threadpool.wrap.register(MagicMock)(
-    lambda *args, **kwargs: aiofiles.threadpool.AsyncBufferedIOBase(*args, **kwargs)  # noqa: PLW0108 pylint: disable=unnecessary-lambda
+    lambda *args, **kwargs: AsyncBufferedIOBase(*args, **kwargs)  # noqa: PLW0108 pylint: disable=unnecessary-lambda
 )
 
 

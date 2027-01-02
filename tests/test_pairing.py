@@ -16,6 +16,7 @@ import plugwise_usb.messages.responses as pw_responses
 import pytest
 
 import aiofiles
+from aiofiles.threadpool.binary import AsyncBufferedIOBase
 import crcmod
 
 crc_fun = crcmod.mkCrcFun(0x11021, rev=False, initCrc=0x0000, xorOut=0x0000)
@@ -363,7 +364,7 @@ class MockStickController:
 
 
 aiofiles.threadpool.wrap.register(MagicMock)(
-    lambda *args, **kwargs: aiofiles.threadpool.AsyncBufferedIOBase(*args, **kwargs)  # noqa: PLW0108 pylint: disable=unnecessary-lambda
+    lambda *args, **kwargs: AsyncBufferedIOBase(*args, **kwargs)  # noqa: PLW0108 pylint: disable=unnecessary-lambda
 )
 
 
