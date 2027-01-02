@@ -18,6 +18,7 @@ and publish detected connection status changes
 from __future__ import annotations
 
 from asyncio import (
+    BaseTransport,
     Future,
     Lock,
     PriorityQueue,
@@ -31,7 +32,7 @@ from asyncio import (
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 import logging
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from serialx import SerialTransport
 
@@ -143,10 +144,10 @@ class StickReceiver(Protocol):
         """Return current connection state of the USB-Stick."""
         return self._connection_state
 
-    def connection_made(self, transport: SerialTransport) -> None:
+    def connection_made(self, transport: BaseTransport) -> None:
         """Call when the serial connection to USB-Stick is established."""
         _LOGGER.info("Connection made")
-        self._transport = transport
+        self._transport = cast(SerialTransport, transport)
         if self._connected_future is not None and not self._connected_future.done():
             self._connected_future.set_result(True)
         self._connection_state = True
@@ -435,7 +436,7 @@ class StickReceiver(Protocol):
         _LOGGER.debug("node subscription created for %s - %s", mac, seq_id)
         return remove_listener
 
-    async def _notify_node_response_subscribers(
+    async def _notify_node_response_subscribers(  # noqa: PLR0912
         self, node_response: PlugwiseResponse
     ) -> None:
         """Call callback for all node response message subscribers."""
@@ -512,7 +513,13 @@ class StickReceiver(Protocol):
             )
             return
         node_response.retries += 1
-        self._delayed_processing_tasks[node_response.seq_id] = self._loop.create_task(
+        seq_id = node_response.seq_id
+        if seq_id is None:
+            _LOGGER.warning(
+                "Cannot postpone response without sequence ID: %s", node_response
+            )
+            return
+        self._delayed_processing_tasks[seq_id] = self._loop.create_task(
             self._put_message_in_queue(node_response, 0.1 * node_response.retries),
             name=f"Postpone subscription task for {node_response.seq_id!r} retry {node_response.retries}",
         )

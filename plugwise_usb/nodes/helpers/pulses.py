@@ -347,7 +347,7 @@ class PulseCollection:
         rollover: bool,
         last_log_timestamp: datetime | None,
         next_log_timestamp: datetime | None,
-        is_consumption=True,
+        is_consumption: bool = True,
     ) -> bool:
         """Detect rollover based on timestamp comparisons."""
         if (
@@ -532,7 +532,7 @@ class PulseCollection:
     ) -> datetime | None:
         """Check the previous slot for production pulses."""
         if self._logs is None:
-            return
+            return None
 
         prev_address, prev_slot = calc_log_address(address, slot, -1)
         if self._log_exists(prev_address, prev_slot):
@@ -557,13 +557,14 @@ class PulseCollection:
         if self._first_prev_log_processed:
             self._first_prev_log_processed = False
             return None
+        return None
 
     def _check_next_production(
         self, address: int, slot: int, timestamp: datetime
     ) -> datetime | None:
         """Check the next slot for production pulses."""
         if self._logs is None:
-            return
+            return None
 
         next_address, next_slot = calc_log_address(address, slot, 1)
         if self._log_exists(next_address, next_slot):
@@ -588,6 +589,7 @@ class PulseCollection:
         if self._first_next_log_processed:
             self._first_next_log_processed = False
             return None
+        return None
 
     def _update_log_interval(self) -> None:
         """Update the detected log interval based on the most recent two logs."""

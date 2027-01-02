@@ -94,10 +94,10 @@ class PlugwiseSense(NodeSED):
         self._sense_subscription: Callable[[], None] | None = None
         self._unsubscribe_switch_group: Callable[[], None] | None = None
 
-    async def load(self) -> None:
+    async def load(self) -> bool:
         """Load and activate Sense node features."""
         if self._loaded:
-            return
+            return True
 
         _LOGGER.debug("Loading Sense node %s", self._node_info.mac)
         await super().load()
@@ -105,12 +105,13 @@ class PlugwiseSense(NodeSED):
         self._setup_protocol(SENSE_FIRMWARE_SUPPORT, SENSE_FEATURES)
         await self.initialize()
         await self._loaded_callback(NodeEvent.LOADED, self.mac)
+        return True
 
     @raise_not_loaded
-    async def initialize(self) -> None:
+    async def initialize(self) -> bool:
         """Initialize Sense node."""
         if self._initialized:
-            return
+            return True
 
         self._sense_subscription = await self._message_subscribe(
             self._sense_report,
@@ -122,7 +123,7 @@ class PlugwiseSense(NodeSED):
             self._mac_in_bytes,
             (NODE_SWITCH_GROUP_ID,),
         )
-        await super().initialize()
+        return await super().initialize()
 
     async def unload(self) -> None:
         """Unload node."""

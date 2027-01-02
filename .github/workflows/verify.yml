@@ -163,7 +163,6 @@ jobs:
           include-hidden-files: true
 
   mypy:
-    if: false  # disables the job --> "Code is not up to par for mypy, skipping - see #171"
     runs-on: ubuntu-latest
     name: Run mypy
     needs:

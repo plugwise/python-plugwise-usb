@@ -59,6 +59,8 @@ class StickNetwork:
         self._controller = controller
         self._cache_lock = Lock()
         self.mac_coordinator = controller.mac_coordinator
+        if self.mac_coordinator is None:
+            raise StickError("Network coordinator MAC address is unavailable")
         self._register = StickNetworkRegister(
             bytes(self.mac_coordinator, encoding=UTF8),
             controller.send,
@@ -263,7 +265,7 @@ class StickNetwork:
             await gather(*[node.disconnect() for node in self._nodes.values()])
             self._is_running = False
 
-    async def node_awake_message(self, response: PlugwiseResponse) -> None:
+    async def node_awake_message(self, response: PlugwiseResponse) -> bool:
         """Handle NodeAwakeResponse message."""
         if not isinstance(response, NodeAwakeResponse):
             raise MessageError(
@@ -280,14 +282,14 @@ class StickNetwork:
             ):
                 await self._notify_node_event_subscribers(NodeEvent.AWAKE, mac)
             self._awake_discovery[mac] = response.timestamp
-            return
+            return True
 
         if not self._register.node_is_registered(mac):
             _LOGGER.debug(
                 "Skip node awake message for %s because network registry address is unknown",
                 mac,
             )
-            return
+            return False
 
         if self._nodes.get(mac) is None:
             if (
@@ -299,6 +301,7 @@ class StickNetwork:
                 )
             else:
                 _LOGGER.debug("duplicate maintenance awake discovery for %s", mac)
+        return True
 
     async def node_join_available_message(self, response: PlugwiseResponse) -> bool:
         """Handle NodeJoinAvailableResponse messages."""
@@ -655,10 +658,13 @@ class StickNetwork:
         if mac not in self._nodes:
             raise NodeError(f"Node {mac} not present in network")
 
-        if self._nodes[mac].node_info.node_type.value not in ENERGY_NODE_TYPES:
+        node_type = self._nodes[mac].node_info.node_type
+        if node_type is None:
             raise NodeError(
-                f"Energy operations not supported for {self._nodes[mac].node_info.node_type.name}"
+                f"Energy operations not supported for unknown node type of {mac}"
             )
+        if node_type.value not in ENERGY_NODE_TYPES:
+            raise NodeError(f"Energy operations not supported for {node_type.name}")
 
     def subscribe_to_node_events(
         self,

@@ -10,8 +10,8 @@ from os.path import expanduser as os_path_expand_user, join as os_path_join
 from pathlib import Path
 from secrets import token_hex as secrets_token_hex
 
-from aiofiles import open as aiofiles_open, ospath  # type: ignore[import-untyped]
-from aiofiles.os import makedirs, remove as aiofiles_os_remove  # type: ignore[import-untyped]
+from aiofiles import open as aiofiles_open, ospath
+from aiofiles.os import makedirs, remove as aiofiles_os_remove
 
 from ..constants import CACHE_DIR, CACHE_KEY_SEPARATOR, UTF8
 from ..exceptions import CacheError
@@ -127,7 +127,6 @@ class PlugwiseCache:
 
             # Atomic rename (overwrites atomically on all platforms)
             temp_path.replace(cache_file_path)
-            temp_path = None  # Successfully renamed
 
             if not self._cache_file_exists:
                 self._cache_file_exists = True

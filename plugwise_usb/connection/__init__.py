@@ -53,7 +53,7 @@ class StickController:
         self._unsubscribe_stick_event: Callable[[], None] | None = None
         self._init_sequence_id: bytes | None = None
         self._is_initialized = False
-        self._fw_stick: str | None = None
+        self._fw_stick: datetime | None = None
         self._hw_stick: str | None = None
         self._mac_stick: str | None = None
         self._mac_nc: str | None = None
@@ -74,7 +74,7 @@ class StickController:
         return self._manager.is_connected
 
     @property
-    def firmware_stick(self) -> str | None:
+    def firmware_stick(self) -> datetime | None:
         """Firmware version of the Stick."""
         return self._fw_stick
 
@@ -163,7 +163,7 @@ class StickController:
         elif event == StickEvent.DISCONNECTED and self._queue.is_running:
             await self._queue.stop()
 
-    async def initialize_stick(self, node_info=True) -> None:
+    async def initialize_stick(self, node_info: bool = True) -> None:
         """Initialize connection to the USB-stick."""
         if not self._manager.is_connected:
             raise StickError(
@@ -205,11 +205,13 @@ class StickController:
             return
 
         # Collect Stick NodeInfo
-        node_info, _ = await self.get_node_details(self._mac_stick, ping_first=False)
-        if node_info is not None:
-            self._fw_stick = node_info.firmware  # type: ignore
-            hardware, _ = version_to_model(node_info.hardware)
-            self._hw_stick = hardware
+        node_info_response, _ = await self.get_node_details(
+            self._mac_stick, ping_first=False
+        )
+        if node_info_response is not None:
+            self._fw_stick = node_info_response.firmware
+            stick_hardware, _model_info = version_to_model(node_info_response.hardware)
+            self._hw_stick = stick_hardware
 
     async def pair_plus_device(self, mac: str) -> bool:
         """Pair Plus-device to Plugwise Stick.
@@ -531,7 +533,7 @@ class StickController:
     async def send(
         self,
         request: PlugwiseRequest,
-        suppress_node_errors=True,
+        suppress_node_errors: bool = True,
     ) -> PlugwiseResponse | None:
         """Submit request to queue and return response."""
         if not suppress_node_errors:

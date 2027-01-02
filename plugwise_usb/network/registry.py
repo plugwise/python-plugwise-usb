@@ -52,7 +52,7 @@ class StickNetworkRegister:
         ) = None
         self._registration_scan_delay: float = CIRCLEPLUS_SCANREQUEST_MAINTENANCE
         self._scan_completed = False
-        self._scan_completed_callback: Callable[[], Awaitable[None]] | None = None
+        self._scan_completed_callback: Callable[[], Awaitable[object]] | None = None
 
     # region Properties
 
@@ -125,7 +125,9 @@ class StickNetworkRegister:
         """Register async callback invoked when a node is found."""
         self._start_node_discover = callback
 
-    def scan_completed_callback(self, callback: Callable[[], Awaitable[None]]) -> None:
+    def scan_completed_callback(
+        self, callback: Callable[[], Awaitable[object]]
+    ) -> None:
         """Register async callback invoked when a node is found.
 
         Args:
@@ -293,7 +295,7 @@ class StickNetworkRegister:
         if node.mac not in self._registry:
             raise NodeError(f"No existing Node ({node.mac}) found to unregister")
 
-        # First remove the node, when succesful then reset it.
+        # First remove the node, when successful then reset it.
         request = NodeRemoveRequest(self._send_to_controller, self._mac_nc, node.mac)
         if (response := await request.send()) is None:
             raise NodeError(

@@ -470,6 +470,8 @@ class PlugwiseCircle(PlugwiseBaseNode):
 
             # Retry with previous log address as Circle node pointer to self._current_log_address
             # could be rolled over while the last log is at previous address
+            if self._current_log_address is None:
+                return None
             prev_log_address, _ = calc_log_address(self._current_log_address, 1, -4)
             result, slots_empty_prev = await self.energy_log_update(
                 prev_log_address, save_cache=False
@@ -784,7 +786,7 @@ class PlugwiseCircle(PlugwiseBaseNode):
 
         if self._relay_lock.state:
             _LOGGER.debug("Relay switch blocked, relay is locked")
-            return self._relay_state.state
+            return self._relay_state.state is True
 
         _LOGGER.debug("Switching relay to %s", state)
         request = CircleRelaySwitchRequest(self._send, self._mac_in_bytes, state)

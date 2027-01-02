@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from asyncio import Lock, get_running_loop
 from collections.abc import Callable, Coroutine
+from datetime import datetime
 from functools import wraps
 import logging
 from typing import Any, Final, TypeVar, cast
@@ -153,12 +154,12 @@ class Stick:
         return len(self._network.registry) + 1
 
     @property
-    def firmware(self) -> str:
+    def firmware(self) -> datetime | None:
         """Firmware of USB-Stick."""
         return self._controller.firmware_stick
 
     @property
-    def hardware(self) -> str:
+    def hardware(self) -> str | None:
         """Hardware of USB-Stick."""
         return self._controller.hardware_stick
 
@@ -201,7 +202,7 @@ class Stick:
         return self._controller.network_online
 
     @property
-    def network_id(self) -> int:
+    def network_id(self) -> int | None:
         """Network id of the Plugwise network. Raises StickError is connection is missing."""
         return self._controller.network_id
 
@@ -222,6 +223,8 @@ class Stick:
         self, mac: str, cons_interval: int, prod_interval: int
     ) -> bool:
         """Configure the energy logging interval settings."""
+        if self._network is None:
+            raise StickError("Network is not initialized")
         try:
             await self._network.set_energy_intervals(mac, cons_interval, prod_interval)
         except (MessageError, NodeError, ValueError) as exc:

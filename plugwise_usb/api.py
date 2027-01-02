@@ -416,6 +416,9 @@ class PlugwiseNode(Protocol):
     async def clear_cache(self) -> None:
         """Clear currently cached information."""
 
+    async def reset_node(self) -> None:
+        """Reset the device."""
+
     async def save_cache(
         self, trigger_only: bool = True, full_write: bool = False
     ) -> None:
